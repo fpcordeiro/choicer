@@ -391,24 +391,20 @@ test_that("after a collinearity drop rc_dist takes one entry per kept column", {
   expect_identical(f2$se, f0$se)
 })
 
-test_that("such columns go first, and collinearity is judged within situations", {
-  # A task's start time (one value per task, a timestamp) and its end, or two
-  # end times: on raw levels, at their scale, the QR finds them collinear and
-  # drops the later column. The start goes first, and the collinearity check
-  # takes each row less its situation's first row, so every end time is kept,
-  # in either order, next to another random coefficient too.
+test_that("such columns are dropped before collinear ones are looked for", {
+  # A task's start time (one value per task, a timestamp) and its end: at
+  # their scale the QR finds the two collinear and drops the later column.
+  # The start goes first, so the end is kept in either order, next to another
+  # random coefficient too.
   d <- wv_data(96L)
   d$start <- 1.6e9 + d$id
   d$end <- d$start + stats::runif(nrow(d), 0, 10)
-  d$end_b <- d$start + stats::runif(nrow(d), 0, 10)
   qr_kept <- function(cols) {
     colnames(suppressMessages(check_collinearity(as.matrix(d[cols])))$mat)
   }
   expect_identical(qr_kept(c("start", "end")), "start")
   expect_identical(qr_kept(c("end", "start")), "end")
-  expect_identical(qr_kept(c("end", "end_b")), "end")
-  for (rv in list(c("start", "end"), c("end", "start"), c("w", "start", "end"),
-                  c("start", "end", "end_b"))) {
+  for (rv in list(c("start", "end"), c("end", "start"), c("w", "start", "end"))) {
     lab <- paste(rv, collapse = ", ")
     res <- wv_collect(prepare_mxl_data(d, "id", "alt", "choice", "x", rv))
     expect_identical(colnames(res$value$W), setdiff(rv, "start"), label = lab)
@@ -419,32 +415,6 @@ test_that("such columns go first, and collinearity is judged within situations",
                      list(within = match("start", rv), collinear = integer()),
                      label = lab)
   }
-  # x and x + age vary alike within every situation: one goes, in either
-  # order and in either role, where raw levels kept both. So does one of a
-  # set of dummies for every alternative, which sums to one in each row.
-  d$xa <- d$x + d$age
-  d$wa <- d$w + d$age
-  for (cov in list(c("age", "x", "xa"), c("x", "xa", "age"), c("xa", "age", "x"))) {
-    lab <- paste(cov, collapse = ", ")
-    res <- wv_collect(prepare_mxl_data(d, "id", "alt", "choice", cov, "w"))
-    kept <- setdiff(cov, "age")
-    expect_identical(colnames(res$value$X), kept[1L], label = lab)
-    expect_identical(res$value$dropped_cols, c("age", kept[2L]), label = lab)
-    expect_length(res$messages, 1L)
-    expect_match(res$messages, paste0("dropped due to collinearity of their ",
-                                      "variation within choice situations: ",
-                                      kept[2L], "[[:space:]]*$"), label = lab)
-  }
-  res <- wv_collect(prepare_mxl_data(d, "id", "alt", "choice", "x",
-                                     c("w", "age", "wa")))
-  expect_identical(colnames(res$value$W), "w")
-  expect_identical(res$value$random_var_dropped,
-                   list(within = 2L, collinear = 3L))
-  for (j in 1:3) d[[paste0("d", j)]] <- as.numeric(d$alt == j)
-  res <- wv_collect(prepare_mxl_data(d, "id", "alt", "choice",
-                                     c("x", "d1", "d2", "d3"), "w"))
-  expect_identical(colnames(res$value$X), c("x", "d1", "d2"))
-  expect_identical(res$value$dropped_cols, "d3")
   # With an outside option the check comes after the QR, so that its message
   # names only columns kept
   d$zero <- 0
@@ -459,45 +429,43 @@ test_that("such columns go first, and collinearity is judged within situations",
   expect_match(kept, "kept: age \\(covariate_cols\\)\\. ")
 })
 
-test_that("the QR by row chunks judges variation within groups as in memory", {
-  # remove_nullspace_cols() factors a million elements or more by row chunks;
-  # with `first` each chunk is less its rows' groups' first rows, read from
-  # the matrix wherever the chunk boundaries fall. Its rank and pivot are
-  # those of qr() on the whole matrix less its first rows.
-  set.seed(99)
-  M <- sample(2:5, 40L, replace = TRUE)
-  g <- rep(seq_along(M), M)
-  first <- rep.int(cumsum(c(1, M[-length(M)])), M)
-  n <- sum(M)
-  m <- cbind(a = stats::rnorm(n), lvl = stats::rnorm(length(M))[g],
-             b = stats::rnorm(n))
-  m <- cbind(m, ab = m[, "a"] + m[, "lvl"], big = 1e6 + m[, "lvl"] + m[, "b"])
-  # design_rows_less_first() writes a block of rows less their groups' first
-  # rows, which may lie before the block
-  expect_identical(design_rows_less_first(m, 5, 30, first),
-                   unname(m[5:30, ] - m[first[5:30], ]))
-  expect_identical(design_rows_less_first(m, 1, n, first),
-                   unname(m - m[first, ]))
-  expect_error(design_rows_less_first(m, 0, 3, first), "rows of `X`")
-  expect_error(design_rows_less_first(m, 3, n + 1, first), "rows of `X`")
-  expect_error(design_rows_less_first(m, 4, 3, first), "rows of `X`")
-  expect_error(design_rows_less_first(m, 1, 3, as.integer(first)),
-               "double vector")
-  bad <- first
-  bad[2L] <- n + 1
-  expect_error(design_rows_less_first(m, 1, 3, bad), "hold rows of `X`")
-  ref <- qr(m - m[first, , drop = FALSE], tol = 1e-7)
-  expect_identical(ref$rank, 2L)
-  for (rows in c(7L, 23L, n)) {
-    q <- .qr_rank_pivot(m, 1e-7, rows = rows, first = first)
-    expect_identical(q$rank, ref$rank, label = rows)
-    expect_identical(q$pivot, ref$pivot, label = rows)
+test_that("a dependence within situations alone drops no column", {
+  # The collinearity check reads the columns' levels. A random intercept for
+  # every alternative sums to one in each row, so its columns depend within
+  # every situation, yet with a diagonal Cholesky factor dropping one would
+  # make the other alternatives' utility differences from it uncorrelated:
+  # all three are kept. So are x and x + age (age a decision maker's), whose
+  # coefficients a bound on one of them identifies: pinned at 0 on x, the
+  # fit is the one on x alone.
+  on.exit(set_omp_threads(2L), add = TRUE)
+  set_omp_threads(1L)
+  d <- wv_data(96L)
+  for (j in 1:3) d[[paste0("d", j)]] <- as.numeric(d$alt == j)
+  res <- wv_collect(prepare_mxl_data(d, "id", "alt", "choice", "x",
+                                     c("d1", "d2", "d3")))
+  expect_identical(colnames(res$value$W), c("d1", "d2", "d3"))
+  expect_length(res$value$dropped_cols, 0L)
+  expect_null(res$value$random_var_dropped)
+  expect_length(res$messages, 0L)
+  expect_length(res$warnings, 0L)
+  d$xa <- d$x + d$age
+  for (cov in list(c("x", "xa"), c("age", "x", "xa"), c("xa", "age", "x"))) {
+    lab <- paste(cov, collapse = ", ")
+    res <- wv_collect(prepare_mxl_data(d, "id", "alt", "choice", cov, "w"))
+    expect_identical(colnames(res$value$X), setdiff(cov, "age"), label = lab)
+    expect_identical(res$value$dropped_cols, intersect("age", cov), label = lab)
+    expect_length(res$messages, 0L)
   }
-  # Within groups only a and b vary on their own; on raw levels lvl and big
-  # are columns of their own, and ab is a + lvl
-  expect_identical(colnames(remove_nullspace_cols(m, first = first)),
-                   c("a", "b"))
-  expect_identical(colnames(remove_nullspace_cols(m)), c("a", "lvl", "b", "big"))
+  fit <- function(cov, ...) {
+    wv_collect(run_mxlogit(data = d, id_col = "id", alt_col = "alt",
+                           choice_col = "choice", covariate_cols = cov,
+                           random_var_cols = "w", S = 20L, ...))$value
+  }
+  f1 <- fit(c("x", "xa"), lower = c(x = 0), upper = c(x = 0))
+  f0 <- fit("x")
+  expect_identical(coef(f1)[["x"]], 0)
+  expect_equal(coef(f1)[["xa"]], coef(f0)[["x"]], tolerance = 1e-4)
+  expect_equal(f1$loglik, f0$loglik, tolerance = 1e-6)
 })
 
 test_that("the record of the drops is read only while W has the columns kept", {
@@ -521,6 +489,64 @@ test_that("the record of the drops is read only while W has the columns kept", {
                            rc_dist = c(0L, 1L, 0L)), "length K_w")
 })
 
+test_that("a preparation saved before the record existed still guards named bounds", {
+  # An earlier version dropped columns of random_var_cols for collinearity
+  # only and kept no record of their positions. W's names and dropped_cols
+  # still show the drop, so a bound named by the Cholesky factor stops there
+  # too (it would bind z's L_22), as does an rc_dist for every column.
+  d <- wv_data(99L)
+  d$twow <- 2 * d$w
+  d$z <- stats::rnorm(nrow(d))
+  a <- suppressMessages(prepare_mxl_data(d, "id", "alt", "choice", "x",
+                                         c("w", "twow", "z")))
+  expect_identical(a$random_var_dropped,
+                   list(within = integer(), collinear = 2L))
+  a$random_var_dropped <- NULL
+  draws <- get_halton_normals(5L, a$N, 2L)
+  expect_error(run_mxlogit(input_data = a, eta_draws = draws,
+                           lower = c(L_22 = -5), upper = c(L_22 = -5)),
+               "dropped twow from `random_var_cols`, so L_<i><j> number the columns kept \\(w, z\\)")
+  expect_error(run_mxlogit(input_data = a, eta_draws = draws,
+                           rc_dist = c(0L, 0L, 0L)),
+               "dropped twow as collinear")
+  # A W without names, or one whose names dropped_cols does not explain, is
+  # taken as it is
+  b <- a
+  colnames(b$W) <- NULL
+  f <- wv_collect(run_mxlogit(input_data = b, eta_draws = draws,
+                              lower = c(L_22 = -5), upper = c(L_22 = -5)))$value
+  expect_equal(coef(f)[["L_22"]], -5)
+  b <- a
+  b$dropped_cols <- character()
+  f <- wv_collect(run_mxlogit(input_data = b, eta_draws = draws,
+                              lower = c(L_22 = -5), upper = c(L_22 = -5)))$value
+  expect_equal(coef(f)[["L_22"]], -5)
+  # A repeated name lost its repeat to collinearity, which dropped_cols did
+  # not list: L_22 would bind z there too
+  b <- suppressMessages(prepare_mxl_data(d, "id", "alt", "choice", "x",
+                                         c("w", "z")))
+  b$data_spec$random_var_cols <- c("w", "w", "z")
+  expect_error(run_mxlogit(input_data = b, eta_draws = draws,
+                           lower = c(L_22 = -5), upper = c(L_22 = -5)),
+               "so L_<i><j> number the columns kept \\(w, z\\)")
+  # A column in both lists that only X's QR dropped, then taken out of W by
+  # hand: dropped_cols lists X's drop, not W's, so W is taken as it is
+  d$a <- stats::rnorm(nrow(d))
+  d$b <- d$x + d$a
+  d$e <- stats::rnorm(nrow(d))
+  b <- suppressMessages(prepare_mxl_data(d, "id", "alt", "choice",
+                                         c("x", "a", "b"), c("b", "z", "e")))
+  expect_identical(b$dropped_cols, "b")
+  expect_identical(colnames(b$W), c("b", "z", "e"))
+  expect_null(b$random_var_dropped)
+  b$W <- b$W[, c("z", "e")]
+  f <- wv_collect(run_mxlogit(input_data = b, eta_draws = draws,
+                              lower = c(L_11 = -5), upper = c(L_11 = -5)))$value
+  expect_equal(coef(f)[["L_11"]], -5)
+  expect_error(run_mxlogit(input_data = b, eta_draws = draws,
+                           rc_dist = c(0L, 0L, 0L)), "length K_w")
+})
+
 test_that("a column named twice in one list is an error", {
   # Collinearity used to drop the repeat without a message, and rc_dist and
   # the bounds named by the Cholesky factor could not say which was meant. A
@@ -538,14 +564,21 @@ test_that("a column named twice in one list is an error", {
 
 test_that("the outside-option message qualifies what identifies a random coefficient", {
   # With constants a covariate's variation between situations identifies a
-  # fixed coefficient or a random coefficient's mean only, while a random
-  # coefficient's spread also shows in the correlation of the inside
-  # alternatives' utilities
+  # fixed coefficient or a random coefficient's mean only. A random
+  # coefficient's spread correlates the inside alternatives' utilities, which
+  # repeated choices or variation in the other covariates can identify, but
+  # one situation's shares cannot: two inside alternatives at constants of
+  # -log(2) on one zero-mean draw have shares 1/4, 1/4 and 1/2 at any spread.
   d <- wv_data(98L, outside = TRUE)
   res <- wv_collect(prepare_mxl_data(d, "id", "alt", "choice", "x",
                                      c("w", "age"),
                                      include_outside_option = TRUE))
   expect_match(res$messages,
-               "identifies a fixed coefficient or a random coefficient's mean; a random coefficient's spread is also identified",
+               paste("identifies a fixed coefficient or a random coefficient's",
+                     "mean. A random coefficient's spread correlates the inside",
+                     "alternatives' utilities, which a decision maker's",
+                     "repeated choices, or variation between choice situations",
+                     "in the other covariates or the choice sets, can identify;",
+                     "the shares of a single choice situation cannot."),
                fixed = TRUE)
 })
