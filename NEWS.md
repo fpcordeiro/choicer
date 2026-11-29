@@ -659,7 +659,8 @@ designs of their own, described where they appear.
   standard error (8.5e12 in the same example), so a finite BHHH standard
   error does not show that a coefficient is identified. `prepare_mxl_data()`,
   and so `run_mxlogit()`, now drops such a covariate (next item), so this
-  concerns an `input_data` built or edited by hand. To let such a
+  concerns an `input_data` built or edited by hand, or prepared by an
+  earlier version. To let such a
   characteristic shift choices, interact it with an alternative's attribute
   or constant.
 - **`prepare_mxl_data()`, and so `run_mxlogit()`, drops a covariate that
@@ -675,27 +676,31 @@ designs of their own, described where they appear.
   compares each choice situation's alternatives on their own, so in a panel
   a covariate that changes between a decision maker's situations but within
   none of them is dropped too. The comparison is exact and takes each column
-  alone. Dropping a random coefficient's column moves the random
-  coefficients after it to other dimensions of the Halton sequence, so their
-  estimates move by simulation error. A column of zeros among others is
-  such a column, so without an outside option it now gets this warning
-  rather than the collinearity message, as in the hierarchical Bayes
-  preparations. These columns go first. Without an outside option the
-  collinearity check then judges the other columns by their variation
-  within choice situations (each row less its situation's first row), the
-  only variation that identifies them there, and its message says so. So it
-  now drops a column of a combination that varies within no situation (`x`
-  and `x + age`) and one of a set of dummies for every alternative, both of
-  which it kept on raw levels. It also keeps a task's end time that, on raw
-  levels and at their scale, it dropped as collinear with the task's start
-  time (a timestamp) or with another end time. With an outside option such
-  a covariate moves the inside alternatives against it and is kept, with a
-  message, and the collinearity check takes the columns as they are. With
-  constants, only its variation between choice situations identifies a
-  fixed coefficient or a random coefficient's mean; a random coefficient's
-  spread is also identified by the correlation it gives the inside
-  alternatives' utilities, within a choice situation and, in a panel,
-  across a decision maker's situations. `rc_dist`, given for the columns of
+  alone: a combination of columns that varies within no situation (`x` and
+  `x + age`) still leaves a combination of their fixed coefficients, or of
+  their random coefficients' means, unidentified. Dropping a random
+  coefficient's column moves the random coefficients after it to other
+  dimensions of the Halton sequence, so their estimates move by simulation
+  error. Such columns are dropped before collinear ones are looked for, as
+  in the hierarchical Bayes preparations, so that one cannot make that check
+  drop another column (a task's end time entered after its start, a
+  timestamp, which the QR finds collinear with it at that scale). A column
+  of zeros among others is such a column, so without an outside option it
+  now gets this warning rather than the collinearity message. The
+  collinearity check itself is unchanged: it reads the columns' levels, so
+  it keeps a random intercept for every alternative (with three or more
+  alternatives and a diagonal Cholesky factor, dropping one would make the
+  other alternatives' utility differences from it uncorrelated; with two, or
+  a full factor, leave one out), and two timestamps that differ by seconds
+  still look collinear to it. With an outside option such a
+  covariate moves the inside alternatives against it and is kept, with a
+  message. With constants, only its variation between choice situations
+  identifies a fixed coefficient or a random coefficient's mean. A random
+  coefficient's spread correlates the inside alternatives' utilities, which
+  a decision maker's repeated choices, or variation between choice
+  situations in the other covariates or the choice sets, can identify; the
+  shares of a single choice situation cannot. `rc_dist`, given for the
+  columns of
   `random_var_cols`, follows the columns kept after such a drop. After a
   collinearity drop the kept columns' coefficients absorb the dropped one's,
   so their distributions can differ from those asked for: an `rc_dist` for
@@ -703,10 +708,15 @@ designs of their own, described where they appear.
   rather than at the first kernel call ("rc_dist must be a vector of length
   K_w"). Bounds named by the Cholesky factor (`L_<i><j>`, which number the
   columns kept) are an error after either drop, where they could bind
-  another coefficient. `covariate_cols` and `random_var_cols` may no longer
-  name a column twice, as in `prepare_mnl_data()`: collinearity dropped the
-  repeat without a message. A preparation that collinearity leaves with no
-  random coefficient now stops, where the fit stopped later on `K_w`.
+  another coefficient, and so after a collinearity drop by a preparation
+  saved from an earlier version, which `W`'s names and `dropped_cols`, or a
+  name repeated in `random_var_cols`, show. A bound, start (`theta_init`) or other per-parameter input written for a
+  dropped column's parameters now stops with the usual error for an
+  unknown name or a wrong length. `covariate_cols` and `random_var_cols` may
+  no longer name a column twice,
+  as in `prepare_mnl_data()`: collinearity dropped the repeat without a
+  message. A preparation that collinearity leaves with no random coefficient
+  now stops, where the fit stopped later on `K_w`.
 - **Robust and clustered variances no longer form the matrix of every decision
   maker's score** (42 GB for 2 million students with 2,620 parameters, held
   twice while it was weighted). The robust meat of `vcov(type = "robust")` and

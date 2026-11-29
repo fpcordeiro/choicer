@@ -564,9 +564,12 @@
 #'       \code{L_<i><j>} number the random coefficients the fit keeps, so
 #'       where the preparation drops a column of \code{random_var_cols}
 #'       (collinear, or varying within no choice situation) bounds named
-#'       by them are an error. An \code{input_data} built by hand, or
-#'       whose \code{W} gained or lost columns after the preparation, is
-#'       taken as it is.}
+#'       by them are an error. So they are for a preparation saved by an
+#'       earlier version whose names show such a drop: \code{W} names some
+#'       of \code{random_var_cols}, in order, and \code{dropped_cols} the
+#'       rest, or \code{random_var_cols} repeats a name. An
+#'       \code{input_data} built by hand, or whose \code{W} gained or lost
+#'       columns after the preparation, is taken as it is.}
 #'   }
 #' @param optimizer Optimizer to use: \code{"nloptr"} (default), \code{"optim"},
 #'   or a custom function. See \code{\link{run_mnlogit}} for details.
@@ -1413,13 +1416,34 @@ run_mxlogit <- function(
   # that vary within no choice situation (without an outside option) and the
   # collinear ones. The record is read only while W has the columns it
   # leaves, as many and, where W has names, by name in that order: a design
-  # built or edited by hand is taken as it is.
+  # built or edited by hand is taken as it is. A preparation saved before the
+  # record existed dropped columns for collinearity only, and its names still
+  # show which: W names the rest of random_var_cols, in order. A repeated
+  # name lost its repeat. A name gone from W was dropped from it where
+  # dropped_cols (X's drops, then W's) lists it more often than X's own drop
+  # explains: a column in both lists that only X lost, then taken out of W
+  # by hand, is a hand edit.
   rv_cols <- input_data$data_spec$random_var_cols
   w_drop <- input_data[["random_var_dropped", exact = TRUE]]
+  w_names <- colnames(input_data$W)
+  if (is.null(w_drop) && !is.null(w_names) && K_w < length(rv_cols)) {
+    gone <- !rv_cols %in% w_names
+    lost <- gone | duplicated(rv_cols)
+    dropped <- input_data[["dropped_cols", exact = TRUE]]
+    x_cols <- input_data$data_spec$covariate_cols
+    x_lost <- x_cols[!x_cols %in% colnames(input_data$X)]
+    by_w <- vapply(rv_cols[gone], function(g) {
+      sum(dropped == g) > (g %in% x_lost)
+    }, NA)
+    if (identical(as.character(w_names), as.character(rv_cols[!lost])) &&
+        all(by_w)) {
+      w_drop <- list(within = integer(), collinear = which(lost))
+    }
+    rm(gone, lost, dropped, x_cols, x_lost, by_w)
+  }
   w_kept <- if (!is.null(w_drop)) {
     setdiff(seq_along(rv_cols), unlist(w_drop, use.names = FALSE))
   }
-  w_names <- colnames(input_data$W)
   if (length(w_kept) != K_w ||
       (!is.null(w_names) && !identical(w_names, as.character(rv_cols[w_kept])))) {
     w_drop <- w_kept <- NULL
@@ -2426,9 +2450,8 @@ run_mxlogit <- function(
 #'     \item `rc_correlation`: Logical flag.
 #'     \item `alt_mapping`: data.table mapping alternatives to summary statistics.
 #'     \item `dropped_cols`: Names of the columns dropped, if any: without an
-#'       outside option those that vary within no choice situation, then
-#'       collinear ones (judged there by their variation within choice
-#'       situations; see below).
+#'       outside option those that vary within no choice situation (see
+#'       below), then collinear ones.
 #'     \item `data_spec`: List with column-name metadata (incl. `person_col`).
 #'     \item `random_var_dropped`: Only where columns of `random_var_cols`
 #'       were dropped: their positions in it, as a list of `within` (varying
@@ -2442,7 +2465,9 @@ run_mxlogit <- function(
 #' an outside option it cancels from every utility difference, so the
 #' likelihood does not depend on its coefficient: neither a fixed coefficient
 #' nor a random coefficient's mean and its row of the Cholesky factor is
-#' identified. The preparation drops such columns of `covariate_cols` and
+#' identified (with correlated random coefficients, the entries below it in
+#' its column then count only jointly with the rest of their rows). The
+#' preparation drops such columns of `covariate_cols` and
 #' `random_var_cols` with a warning that names them (class
 #' `choicer_unidentified_covariates`), and stops when no random coefficient
 #' remains; `prepare_mxl_data()` lists them in `dropped_cols`. It compares
@@ -2450,25 +2475,33 @@ run_mxlogit <- function(
 #' covariate that changes between a decision maker's situations but within
 #' none of them is dropped too. The comparison is exact and takes each column
 #' alone: a covariate whose values differ across a situation's alternatives
-#' only by rounding is not found, and leaves the information nearly
-#' singular. Such a characteristic can still shift choices through its
-#' interaction with an alternative's attribute or constant. Dropping a random
-#' coefficient's column moves the random coefficients after it to other
-#' dimensions of the Halton sequence, so their estimates differ by simulation
-#' error from those of a fit that kept it.
+#' only by rounding is not found, and leaves the information nearly singular.
+#' Nor is a combination of columns that varies within no situation (`x` and
+#' `x + age` differ by `age`), which leaves a combination of their fixed
+#' coefficients, or of their random coefficients' means, unidentified. Such a
+#' characteristic can still
+#' shift choices through its interaction with an alternative's attribute or
+#' constant. Dropping a random coefficient's column moves the random
+#' coefficients after it to other dimensions of the Halton sequence, so their
+#' estimates differ by simulation error from those of a fit that kept it.
 #'
-#' These columns are dropped first. The check for collinear columns then
-#' judges the others by their variation within choice situations (each row
-#' less its situation's first row), the only variation that identifies them
-#' without an outside option, and says so in its message. A combination of
-#' columns that varies within no situation (`x` and `x + age` differ by
-#' `age`) is collinear there, so one of its columns is dropped. On raw levels
-#' that check would keep both, and it could drop a column that identifies a
-#' coefficient: a task's end time looks collinear at its scale with the
-#' task's start time (a timestamp, one value per task) or with another end
-#' time. A set of dummies for every alternative, which sums to one in each
-#' row, loses one of them. With an outside option the check takes the
-#' columns as they are.
+#' These columns are dropped before collinear ones are looked for, so that a
+#' column of no use to the likelihood cannot decide which column that check
+#' drops: entered after a task's start time (a timestamp, one value per
+#' task), its end time is too close to it at that scale for the QR, which
+#' would drop the end and keep the start. The check for collinear columns
+#' reads the columns' levels, as before, so a set of columns that depends
+#' only within choice situations keeps all of its columns. A random intercept
+#' for every alternative is such a set. The intercepts enter the likelihood
+#' only through their differences across alternatives, whose covariance has
+#' J(J - 1)/2 entries for J alternatives. With three or more alternatives
+#' and a diagonal Cholesky factor (J spreads), dropping one intercept would
+#' make the other alternatives' differences from it uncorrelated, while a
+#' panel's repeated choices identify every spread. With two alternatives, or
+#' with a full factor (J(J + 1)/2 entries), the intercepts have more
+#' parameters than that covariance has entries: leave one intercept out,
+#' which normalizes rather than restricts. At their scale, two timestamps
+#' that differ by seconds still look collinear to the check.
 #'
 #' With an outside option such a covariate moves the inside alternatives
 #' against the outside option and is kept, with a message (none where no
@@ -2477,13 +2510,18 @@ run_mxlogit <- function(
 #' variation between choice situations identifies a fixed coefficient or a
 #' random coefficient's mean: a covariate with one value over the whole
 #' sample is then collinear with the constants. A random coefficient's spread
-#' is identified otherwise too. Its draw moves every inside alternative of a
-#' situation alike, which correlates their utilities within the situation
+#' can be identified otherwise too. Its draw moves every inside alternative of
+#' a situation alike, which correlates their utilities within the situation
 #' and, in a panel, across a decision maker's situations: with one value over
-#' the whole sample, it is a random intercept for the inside alternatives.
+#' the whole sample, it is a random intercept for the inside alternatives. A
+#' decision maker's repeated choices can identify that spread, as can
+#' variation between choice situations in the other covariates or in the
+#' choice sets. The shares of a single choice situation cannot: free
+#' constants match them at any spread.
 #'
-#' A design built or edited by hand and passed as `input_data` is not
-#' checked: without an outside option, the Hessian's rows for such a
+#' A design built or edited by hand, or prepared by an earlier version, and
+#' passed as `input_data` is not checked: without an outside option, the
+#' Hessian's rows for such a
 #' covariate are zero there, the information is singular, and every standard
 #' error taken from the Hessian (`se_method` `"hessian"`, `"sandwich"` and
 #' `"cluster"`) is `NA`.
@@ -2709,23 +2747,24 @@ prepare_mxl_data <- function(
   ## situation at a time, after the index columns' check (an index column
   ## entered as a covariate is that check's error). Without an outside option
   ## this comes before the collinearity check, as in the hierarchical Bayes
-  ## preparation, and that check then judges the columns by their variation
-  ## within choice situations (each row less its situation's first row), the
-  ## only variation that identifies them there: on raw levels it can drop a
-  ## column that varies within situations next to one that does not (a
-  ## task's end time next to its start, a timestamp, at whose scale the QR
-  ## finds the two collinear) or two such (two end times), and keep a
-  ## combination that cancels (x and x + age). With an outside option the
-  ## levels identify the columns: the QR takes them as they are, and the
-  ## message comes after it, so that it names no column the QR drops. A
-  ## matrix is subset only where it loses a column.
+  ## preparation: such a column, of no use to the likelihood, could otherwise
+  ## decide which column that check drops (a timestamp next to the time a
+  ## task ended: at their scale the QR finds the two collinear). With one, it
+  ## comes after, so that its message names no column the QR drops. The
+  ## collinearity check reads the columns' levels either way, as before: a
+  ## dependence within choice situations alone (a dummy for every
+  ## alternative, or x next to x + age) does not make it drop a column. With
+  ## three or more alternatives, a diagonal Cholesky factor's spreads of
+  ## random intercepts for all of them are identified in a panel, and a bound
+  ## on x identifies the coefficient on x + age (its estimate: the variance
+  ## step keeps a pinned parameter in the information, so the standard errors
+  ## are NA there). A matrix is subset only where it loses a column.
   ## w_pos: the positions in random_var_cols of W's columns, which
   ## run_mxlogit() needs to match rc_dist and bounds to the kept columns (the
   ## names repeat nowhere, but a W edited by hand may have lost them).
   w_pos <- seq_along(random_var_cols)
   w_within <- integer()
   dropped_vars <- character()
-  first <- NULL
   if (!include_outside_option) {
     keep <- .check_within_variation(
       list(covariate_cols = X, random_var_cols = W), M, FALSE)
@@ -2741,18 +2780,16 @@ prepare_mxl_data <- function(
       W <- W[, keep$random_var_cols, drop = FALSE]
     }
     rm(keep)
-    # Each row's situation's first row (double: no integer overflow)
-    first <- rep.int(cumsum(c(1, M[-length(M)])), M)
   }
-  X_res <- check_collinearity(X, first)
+  X_res <- check_collinearity(X)
   X <- X_res$mat
-  W_res <- check_collinearity(W, first)
+  W_res <- check_collinearity(W)
   w_collinear <- w_pos[!colnames(W) %in% colnames(W_res$mat)]
   W <- W_res$mat
   # The columns dropped: those that vary within no choice situation, of X
   # then of W, then the collinear ones of X and of W
   dropped_vars <- c(dropped_vars, X_res$dropped, W_res$dropped)
-  rm(X_res, W_res, first, w_pos)
+  rm(X_res, W_res, w_pos)
   if (include_outside_option) {
     .check_within_variation(list(covariate_cols = X, random_var_cols = W), M,
                             TRUE)

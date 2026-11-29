@@ -170,9 +170,12 @@ This is the recommended form for typical use, e.g.
 \code{L_<i><j>} number the random coefficients the fit keeps, so
 where the preparation drops a column of \code{random_var_cols}
 (collinear, or varying within no choice situation) bounds named
-by them are an error. An \code{input_data} built by hand, or
-whose \code{W} gained or lost columns after the preparation, is
-taken as it is.}
+by them are an error. So they are for a preparation saved by an
+earlier version whose names show such a drop: \code{W} names some
+of \code{random_var_cols}, in order, and \code{dropped_cols} the
+rest, or \code{random_var_cols} repeats a name. An
+\code{input_data} built by hand, or whose \code{W} gained or lost
+columns after the preparation, is taken as it is.}
 }}
 
 \item{optimizer}{Optimizer to use: \code{"nloptr"} (default), \code{"optim"},
@@ -842,7 +845,9 @@ same amount to every alternative's utility within each situation. Without
 an outside option it cancels from every utility difference, so the
 likelihood does not depend on its coefficient: neither a fixed coefficient
 nor a random coefficient's mean and its row of the Cholesky factor is
-identified. The preparation drops such columns of \code{covariate_cols} and
+identified (with correlated random coefficients, the entries below it in
+its column then count only jointly with the rest of their rows). The
+preparation drops such columns of \code{covariate_cols} and
 \code{random_var_cols} with a warning that names them (class
 \code{choicer_unidentified_covariates}), and stops when no random coefficient
 remains; \code{prepare_mxl_data()} lists them in \code{dropped_cols}. It compares
@@ -850,25 +855,33 @@ each choice situation's alternatives on their own, so in a panel a
 covariate that changes between a decision maker's situations but within
 none of them is dropped too. The comparison is exact and takes each column
 alone: a covariate whose values differ across a situation's alternatives
-only by rounding is not found, and leaves the information nearly
-singular. Such a characteristic can still shift choices through its
-interaction with an alternative's attribute or constant. Dropping a random
-coefficient's column moves the random coefficients after it to other
-dimensions of the Halton sequence, so their estimates differ by simulation
-error from those of a fit that kept it.
+only by rounding is not found, and leaves the information nearly singular.
+Nor is a combination of columns that varies within no situation (\code{x} and
+\code{x + age} differ by \code{age}), which leaves a combination of their fixed
+coefficients, or of their random coefficients' means, unidentified. Such a
+characteristic can still
+shift choices through its interaction with an alternative's attribute or
+constant. Dropping a random coefficient's column moves the random
+coefficients after it to other dimensions of the Halton sequence, so their
+estimates differ by simulation error from those of a fit that kept it.
 
-These columns are dropped first. The check for collinear columns then
-judges the others by their variation within choice situations (each row
-less its situation's first row), the only variation that identifies them
-without an outside option, and says so in its message. A combination of
-columns that varies within no situation (\code{x} and \code{x + age} differ by
-\code{age}) is collinear there, so one of its columns is dropped. On raw levels
-that check would keep both, and it could drop a column that identifies a
-coefficient: a task's end time looks collinear at its scale with the
-task's start time (a timestamp, one value per task) or with another end
-time. A set of dummies for every alternative, which sums to one in each
-row, loses one of them. With an outside option the check takes the
-columns as they are.
+These columns are dropped before collinear ones are looked for, so that a
+column of no use to the likelihood cannot decide which column that check
+drops: entered after a task's start time (a timestamp, one value per
+task), its end time is too close to it at that scale for the QR, which
+would drop the end and keep the start. The check for collinear columns
+reads the columns' levels, as before, so a set of columns that depends
+only within choice situations keeps all of its columns. A random intercept
+for every alternative is such a set. The intercepts enter the likelihood
+only through their differences across alternatives, whose covariance has
+J(J - 1)/2 entries for J alternatives. With three or more alternatives
+and a diagonal Cholesky factor (J spreads), dropping one intercept would
+make the other alternatives' differences from it uncorrelated, while a
+panel's repeated choices identify every spread. With two alternatives, or
+with a full factor (J(J + 1)/2 entries), the intercepts have more
+parameters than that covariance has entries: leave one intercept out,
+which normalizes rather than restricts. At their scale, two timestamps
+that differ by seconds still look collinear to the check.
 
 With an outside option such a covariate moves the inside alternatives
 against the outside option and is kept, with a message (none where no
@@ -877,13 +890,18 @@ covariate). With constants (\code{use_asc = TRUE} in \code{run_mxlogit()}), only
 variation between choice situations identifies a fixed coefficient or a
 random coefficient's mean: a covariate with one value over the whole
 sample is then collinear with the constants. A random coefficient's spread
-is identified otherwise too. Its draw moves every inside alternative of a
-situation alike, which correlates their utilities within the situation
+can be identified otherwise too. Its draw moves every inside alternative of
+a situation alike, which correlates their utilities within the situation
 and, in a panel, across a decision maker's situations: with one value over
-the whole sample, it is a random intercept for the inside alternatives.
+the whole sample, it is a random intercept for the inside alternatives. A
+decision maker's repeated choices can identify that spread, as can
+variation between choice situations in the other covariates or in the
+choice sets. The shares of a single choice situation cannot: free
+constants match them at any spread.
 
-A design built or edited by hand and passed as \code{input_data} is not
-checked: without an outside option, the Hessian's rows for such a
+A design built or edited by hand, or prepared by an earlier version, and
+passed as \code{input_data} is not checked: without an outside option, the
+Hessian's rows for such a
 covariate are zero there, the information is singular, and every standard
 error taken from the Hessian (\code{se_method} \code{"hessian"}, \code{"sandwich"} and
 \code{"cluster"}) is \code{NA}.
