@@ -717,6 +717,37 @@ designs of their own, described where they appear.
   as in `prepare_mnl_data()`: collinearity dropped the repeat without a
   message. A preparation that collinearity leaves with no random coefficient
   now stops, where the fit stopped later on `K_w`.
+- **`prepare_mnl_data()` and `prepare_nl_data()`, and so `run_mnlogit()` and
+  `run_nestlogit()`, drop a covariate that varies within no choice situation
+  when there is no outside option, with a warning, as `prepare_mxl_data()`
+  does (previous item).** Such a covariate (a decision maker's age entered
+  alone, say) cancels from the multinomial logit's choice probabilities, and
+  from the nested logit's whatever the nests, since both depend on a
+  situation's utilities only through their differences: its coefficient is
+  not identified. Before, the preparations kept it, and the fit reported an
+  estimate of no meaning with an NA or huge standard error: in one example,
+  1,163,291 from the multinomial logit's Hessian and NA from the nested
+  logit's, and 1.6e13 and 8.4e12 from their BHHH matrices. The preparations
+  now drop such columns of `covariate_cols` with a warning that names them
+  (class `choicer_unidentified_covariates`), list them in `dropped_cols`,
+  and stop when no covariate remains, since these models need one: a model
+  whose only covariate is such a column now stops, where it was fitted, and
+  one whose columns collinearity drops to none stops in the preparation
+  rather than in the fit ("K must be positive, got 0"). As in the mixed
+  logit, the comparison is exact and takes each column alone, such columns
+  are dropped before collinear ones are looked for, and without an outside
+  option a column of zeros among others gets this warning rather than the
+  collinearity message. The
+  collinearity check is unchanged: it reads the columns' levels, so a set of
+  columns that depends only within choice situations (`x` next to
+  `x + age`, or a dummy for every alternative) keeps all its columns, and a
+  combination of their coefficients stays unidentified. With an outside
+  option such a covariate is kept, with a message; with constants, only its
+  variation between choice situations identifies its coefficient. A
+  covariate that is also an index column now stops the preparation before
+  the collinearity check, whose message no longer precedes that error. An
+  `input_data` built or edited by hand, or prepared by an earlier version, is
+  not checked.
 - **Robust and clustered variances no longer form the matrix of every decision
   maker's score** (42 GB for 2 million students with 2,620 parameters, held
   twice while it was weighted). The robust meat of `vcov(type = "robust")` and

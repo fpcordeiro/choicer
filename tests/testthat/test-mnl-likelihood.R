@@ -28,7 +28,7 @@ test_that("mnl_loglik_gradient_parallel returns correct structure", {
 })
 
 test_that("mnl_loglik_gradient returns known value for equal probabilities", {
-  # With zero parameters and zero covariates, all alternatives have equal probability
+  # With zero parameters, all alternatives have equal probability
   dt <- create_equal_prob_data(N = 100, J = 3)
   inputs <- prepare_mnl_data(dt, "id", "alt", "choice", "x1")
 

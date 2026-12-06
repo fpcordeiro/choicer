@@ -260,15 +260,17 @@ test_that("mnl_diversion_ratios column sums equal 1 (no outside option, homogene
 
 test_that("mnl_diversion_ratios IIA property: DR proportional to market share", {
   # Under MNL with IIA and identical choice sets, DR(j->k) = s_k / (1 - s_j)
-  # This holds exactly when all individuals face the same covariates,
-  # so we use zero X (only ASCs drive shares).
+  # This holds exactly when all individuals face the same covariates, so x1
+  # is an attribute of the alternative, the same in every situation (a
+  # covariate that varies within no situation would be dropped by the
+  # preparation): every individual has the same utilities.
   set.seed(77)
   N <- 50
   J <- 3
   dt <- data.table::data.table(
     id = rep(1:N, each = J),
     alt = rep(1:J, N),
-    x1 = 0  # constant covariate -> ASCs fully determine shares
+    x1 = rep(seq_len(J) - 1, N)
   )
   dt[, choice := 0L]
   dt[, choice := sample(c(1L, rep(0L, J - 1))), by = id]

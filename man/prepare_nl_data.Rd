@@ -72,6 +72,58 @@ Validates inputs, builds design matrices, and constructs nest structure
 for nested logit estimation. Calls \code{\link{prepare_mnl_data}} internally
 for base data preparation, then adds nest-specific fields.
 }
+\section{Covariates that vary within no choice situation}{
+
+A covariate with one value on all of a choice situation's alternatives, in
+every situation (a decision maker's age, say, entered on its own), adds the
+same amount to every alternative's utility within each situation. Without
+an outside option it cancels from every utility difference, so the
+likelihood does not depend on its coefficient, which is not identified.
+So it does in the nested logit, whatever the nests: its choice
+probabilities depend on a situation's utilities only through their
+differences. The preparation drops such columns of \code{covariate_cols} with a
+warning that names them (class \code{choicer_unidentified_covariates}) and stops
+when no covariate remains, since these models need one.
+\code{prepare_mnl_data()} and \code{prepare_nl_data()} list the columns dropped in
+\code{dropped_cols}; a fit's coefficients name the columns kept. The check
+compares each choice situation's alternatives on their own. The comparison
+is exact and takes each column alone: a covariate whose values differ
+across a situation's alternatives only by rounding is not found, and
+leaves the information nearly singular. Nor is a combination of
+columns that varies within no situation (\code{x} and \code{x + age} differ by
+\code{age}), which leaves a combination of their coefficients unidentified.
+Such a characteristic can still shift choices through its interaction with
+an alternative's attribute or constant.
+
+These columns are dropped before collinear ones are looked for, so that a
+column of no use to the likelihood cannot decide which column that check
+drops. Take the time each alternative was shown, a time stamp seconds
+apart within a choice situation, entered after the time the situation
+began (one value per situation): at that scale the QR finds the two
+collinear, and would drop the alternatives' times and keep the
+situation's. The check for collinear columns reads the columns' levels, so
+a set of columns that depends only within choice situations keeps all its
+columns, and a combination of their coefficients stays unidentified: \code{x}
+next to \code{x + age}, or a dummy for every alternative, whose sum is one in
+every row.
+
+With an outside option such a covariate moves the inside alternatives
+against the outside option and is kept, with a message (none where no
+situation has two alternatives: there every covariate is such a
+covariate). With constants (\code{use_asc = TRUE} in \code{run_mnlogit()} and
+\code{run_nestlogit()}), only its variation between choice situations
+identifies its coefficient: a covariate with one value over the whole
+sample is then collinear with the constants.
+
+A design built or edited by hand, or prepared by an earlier version, and
+passed as \code{input_data} is not checked. Without an outside option the
+information is then singular in exact arithmetic. In floating point a
+column of zeros leaves it exactly singular, and every standard error is
+\code{NA}; with another such column rounding leaves it nearly, not exactly,
+singular, and the column's coefficient gets an estimate of no meaning and
+an \code{NA} or huge standard error.
+}
+
 \section{Column names}{
 
 No column the model uses (the id, alternative, choice, covariate, weight,
