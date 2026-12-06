@@ -256,6 +256,7 @@
 #' \code{"numeric"}, whose Hessian is numerical); after \code{"bhhh"}, the
 #' BHHH matrix of \code{"bhhh"}. \code{\link{run_mxlogit}} describes the
 #' steps, the damping, the bounds and the line search.
+#' @inheritSection prepare_mnl_data Covariates that vary within no choice situation
 #' @inheritSection prepare_mnl_data Column names
 #' @inheritSection prepare_mnl_data Missing and non-finite values
 #' @examples
@@ -805,6 +806,7 @@ run_nestlogit <- function(
 #'       (in \code{alt_mapping} row order) to its nest.
 #'     \item \code{data_spec}: List with column name metadata including \code{nest_col}.
 #'   }
+#' @inheritSection prepare_mnl_data Covariates that vary within no choice situation
 #' @inheritSection prepare_mnl_data Column names
 #' @inheritSection prepare_mnl_data Missing and non-finite values
 #' @examples

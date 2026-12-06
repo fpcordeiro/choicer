@@ -125,10 +125,15 @@ create_equal_prob_data <- function(N = 100, J = 3, seed = 999) {
   dt <- data.table(
     id = rep(1:N, each = J),
     alt = rep(1:J, N),
-    x1 = 0  # Zero covariate -> no effect
+    x1 = 0
   )
   dt[, choice := 0L]
   dt[, choice := sample(c(1L, rep(0L, J - 1))), by = id]
+  # x1 varies within situations, since the preparations drop a covariate that
+  # varies within none; at zero parameters it has no effect, so every
+  # alternative has probability 1/J. Drawn after the choices, which keep
+  # their draws.
+  dt[, x1 := stats::rnorm(.N)]
 
   dt[]
 }

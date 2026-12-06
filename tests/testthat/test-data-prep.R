@@ -793,26 +793,41 @@ test_that("a covariate that is also an index column stops MNL, MXL and NL prepar
     paste0("A covariate cannot also be the id, alternative, choice, weight, ",
            "cluster or decision-maker column: '", col, "'.")
   }
+  # The check comes first: no warning or message precedes its error (`id`,
+  # `w`, `cl` and `pid` vary within no choice situation, so a drop of such
+  # columns that came first would warn)
+  expect_index_error <- function(expr, col) {
+    expect_no_warning(expect_no_message(
+      expect_error(expr, msg(col), fixed = TRUE)))
+  }
   for (col in c("id", "alt", "choice", "w", "cl")) {
-    expect_error(prepare_mnl_data(dt, "id", "alt", "choice", c("x1", col),
-                                  weights_col = "w", cluster_col = "cl"),
-                 msg(col), fixed = TRUE)
-    expect_error(prepare_nl_data(dt, "id", "alt", "choice", c(col, "x1"),
-                                 "nest", weights_col = "w", cluster_col = "cl"),
-                 msg(col), fixed = TRUE)
+    expect_index_error(prepare_mnl_data(dt, "id", "alt", "choice", c("x1", col),
+                                        weights_col = "w", cluster_col = "cl"),
+                       col)
+    expect_index_error(prepare_nl_data(dt, "id", "alt", "choice", c(col, "x1"),
+                                       "nest", weights_col = "w",
+                                       cluster_col = "cl"),
+                       col)
   }
   for (col in c("id", "alt", "choice", "pid")) {
-    expect_error(prepare_mxl_data(dt, "id", "alt", "choice", c("x1", col),
-                                  "x2", person_col = "pid"),
-                 msg(col), fixed = TRUE)
-    expect_error(prepare_mxl_data(dt, "id", "alt", "choice", "x1", col,
-                                  person_col = "pid"),
-                 msg(col), fixed = TRUE)
+    expect_index_error(prepare_mxl_data(dt, "id", "alt", "choice",
+                                        c("x1", col), "x2", person_col = "pid"),
+                       col)
+    expect_index_error(prepare_mxl_data(dt, "id", "alt", "choice", "x1", col,
+                                        person_col = "pid"),
+                       col)
   }
-  # A weight or cluster column the call does not use is an ordinary covariate
-  expect_identical(colnames(prepare_mnl_data(dt, "id", "alt", "choice",
-                                             c("x1", "w", "cl"))$X),
-                   c("x1", "w", "cl"))
+  # A weight or cluster column the call does not use is an ordinary covariate.
+  # These vary within no choice situation, so without an outside option they
+  # are dropped as such, with a warning, and with one they are kept.
+  res <- NULL
+  expect_warning(res <- prepare_mnl_data(dt, "id", "alt", "choice",
+                                         c("x1", "w", "cl")),
+                 class = "choicer_unidentified_covariates")
+  expect_identical(res$dropped_cols, c("w", "cl"))
+  expect_identical(colnames(suppressMessages(prepare_mnl_data(
+    dt, "id", "alt", "choice", c("x1", "w", "cl"),
+    include_outside_option = TRUE))$X), c("x1", "w", "cl"))
 })
 
 test_that("a character or factor choice column is reported as not 0/1", {

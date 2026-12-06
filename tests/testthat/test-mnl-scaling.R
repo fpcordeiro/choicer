@@ -128,7 +128,9 @@ test_that("scale_vars='sd' errors on a near-constant covariate", {
   sim <- simulate_mnl_data(N = 400L, J = 3L, seed = 5L,
                            outside_option = FALSE)
   dt <- data.table::as.data.table(sim$data)
-  dt[, x2 := 1]  # constant column -> SD == 0
+  # Near-constant: it varies within situations, so the preparation keeps it
+  # (a column that varies within none is dropped), but its SD is below 1e-8
+  dt[, x2 := 1 + 1e-10 * stats::rnorm(.N)]
 
   expect_error(
     suppressMessages(run_mnlogit(

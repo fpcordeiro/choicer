@@ -1186,8 +1186,16 @@ label_matrix <- function(mat, alt_mapping) {
 #' outside option) every covariate is such a covariate, and there is no
 #' message. Both name up to ten columns, as `.warn_not_finite()` does.
 #'
+#' The multinomial and nested logits pass `X` alone: their coefficients are
+#' all fixed, and their message says no more of them. A common shift cancels
+#' from the nested logit's probabilities too, whatever the nests: they are
+#' homogeneous of degree zero in the exponentiated utilities, since the
+#' model's generating function is homogeneous of degree one.
+#'
 #' @param mats Named list of design matrices whose rows are the situations'
-#'   alternatives, each named by the argument that lists its columns.
+#'   alternatives, each named by the argument that lists its columns. With an
+#'   element `random_var_cols` the model has random coefficients, and the
+#'   message speaks of them.
 #' @param M Integer vector of the situations' sizes.
 #' @param include_outside_option Whether the model has an outside option.
 #' @returns A list like `mats` of logical vectors, `TRUE` for the columns to
@@ -1208,13 +1216,18 @@ label_matrix <- function(mat, alt_mapping) {
       message("Covariate(s) that vary within no choice situation kept: ",
               shown, ". With an outside option they move the inside ",
               "alternatives against it. With constants, only their ",
-              "variation between choice situations identifies a fixed ",
-              "coefficient or a random coefficient's mean. A random ",
-              "coefficient's spread correlates the inside alternatives' ",
-              "utilities, which a decision maker's repeated choices, or ",
-              "variation between choice situations in the other ",
-              "covariates or the choice sets, can identify; the shares of a ",
-              "single choice situation cannot.")
+              "variation between choice situations identifies ",
+              if (is.null(mats[["random_var_cols"]])) {
+                "their coefficients."
+              } else {
+                paste0("a fixed coefficient or a random coefficient's mean. ",
+                       "A random coefficient's spread correlates the inside ",
+                       "alternatives' utilities, which a decision maker's ",
+                       "repeated choices, or variation between choice ",
+                       "situations in the other covariates or the choice ",
+                       "sets, can identify; the shares of a single choice ",
+                       "situation cannot.")
+              })
     }
     return(lapply(keep, function(k) rep(TRUE, length(k))))
   }

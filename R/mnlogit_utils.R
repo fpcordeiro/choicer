@@ -211,6 +211,7 @@
 #' \code{"sandwich"} and \code{"cluster"}; after \code{"bhhh"}, the BHHH
 #' matrix of \code{"bhhh"}. \code{\link{run_mxlogit}} describes the steps,
 #' the damping, the bounds and the line search.
+#' @inheritSection prepare_mnl_data Covariates that vary within no choice situation
 #' @inheritSection prepare_mnl_data Column names
 #' @inheritSection prepare_mnl_data Missing and non-finite values
 #' @examples
@@ -634,8 +635,59 @@ run_mnlogit <- function(
 #'     \item `situation_ids`: Choice-situation ids in prepared (sorted) order.
 #'     \item `include_outside_option`: Logical flag.
 #'     \item `alt_mapping`: Data.table mapping alternatives to summary statistics.
-#'     \item `dropped_cols`: Names of columns dropped due to collinearity, if any.
+#'     \item `dropped_cols`: Names of the columns dropped, if any: without an
+#'       outside option those that vary within no choice situation (see
+#'       below), then collinear ones.
 #'   }
+#' @section Covariates that vary within no choice situation:
+#' A covariate with one value on all of a choice situation's alternatives, in
+#' every situation (a decision maker's age, say, entered on its own), adds the
+#' same amount to every alternative's utility within each situation. Without
+#' an outside option it cancels from every utility difference, so the
+#' likelihood does not depend on its coefficient, which is not identified.
+#' So it does in the nested logit, whatever the nests: its choice
+#' probabilities depend on a situation's utilities only through their
+#' differences. The preparation drops such columns of `covariate_cols` with a
+#' warning that names them (class `choicer_unidentified_covariates`) and stops
+#' when no covariate remains, since these models need one.
+#' `prepare_mnl_data()` and `prepare_nl_data()` list the columns dropped in
+#' `dropped_cols`; a fit's coefficients name the columns kept. The check
+#' compares each choice situation's alternatives on their own. The comparison
+#' is exact and takes each column alone: a covariate whose values differ
+#' across a situation's alternatives only by rounding is not found, and
+#' leaves the information nearly singular. Nor is a combination of
+#' columns that varies within no situation (`x` and `x + age` differ by
+#' `age`), which leaves a combination of their coefficients unidentified.
+#' Such a characteristic can still shift choices through its interaction with
+#' an alternative's attribute or constant.
+#'
+#' These columns are dropped before collinear ones are looked for, so that a
+#' column of no use to the likelihood cannot decide which column that check
+#' drops. Take the time each alternative was shown, a time stamp seconds
+#' apart within a choice situation, entered after the time the situation
+#' began (one value per situation): at that scale the QR finds the two
+#' collinear, and would drop the alternatives' times and keep the
+#' situation's. The check for collinear columns reads the columns' levels, so
+#' a set of columns that depends only within choice situations keeps all its
+#' columns, and a combination of their coefficients stays unidentified: `x`
+#' next to `x + age`, or a dummy for every alternative, whose sum is one in
+#' every row.
+#'
+#' With an outside option such a covariate moves the inside alternatives
+#' against the outside option and is kept, with a message (none where no
+#' situation has two alternatives: there every covariate is such a
+#' covariate). With constants (`use_asc = TRUE` in `run_mnlogit()` and
+#' `run_nestlogit()`), only its variation between choice situations
+#' identifies its coefficient: a covariate with one value over the whole
+#' sample is then collinear with the constants.
+#'
+#' A design built or edited by hand, or prepared by an earlier version, and
+#' passed as `input_data` is not checked. Without an outside option the
+#' information is then singular in exact arithmetic. In floating point a
+#' column of zeros leaves it exactly singular, and every standard error is
+#' `NA`; with another such column rounding leaves it nearly, not exactly,
+#' singular, and the column's coefficient gets an estimate of no meaning and
+#' an `NA` or huge standard error.
 #' @section Column names:
 #' No column the model uses (the id, alternative, choice, covariate, weight,
 #' cluster, nest or decision-maker column) may have a name starting with
@@ -804,9 +856,6 @@ prepare_mnl_data <- function(
                collapse = ", "), ".")
   }
   dt[, .choicer_row := NULL]
-  X_res <- check_collinearity(X)
-  X <- X_res$mat
-  if (!is.null(X_res$dropped)) dropped_vars <- X_res$dropped
   .check_index_covariates(covariate_cols, c(id_col, alt_col, choice_col,
                                             weights_col, cluster_col))
 
@@ -815,6 +864,48 @@ prepare_mnl_data <- function(
 
   ## M[i] - # alternatives per choice situation
   M <- .n_rows_by(dt, id_col)                                   # length N
+
+  ## Covariates that vary within no choice situation, then collinear ones -----
+  ## A covariate with one value on all of a situation's alternatives, in every
+  ## situation, moves every alternative's utility alike. Without an outside
+  ## option it cancels from the choice probabilities, the nested logit's too
+  ## (whatever the nests), so its coefficient is not identified; the
+  ## information is singular in exact arithmetic, and rounding leaves the
+  ## coefficient an NA or huge standard error. Such columns are dropped with
+  ## a warning; with an outside option they are kept, with a message
+  ## (.check_within_variation()), as in prepare_mxl_data(). The design is
+  ## read in prepared order, a situation at a time, after the index columns'
+  ## check (an index column entered as a covariate is that check's error).
+  ## Without an outside option this comes before the collinearity check, so
+  ## that such a column, of no use to the likelihood, cannot decide which
+  ## column that check drops (the time a situation began, a time stamp,
+  ## next to the times its alternatives were shown, seconds apart: at their
+  ## scale the QR finds the two collinear); with one it comes after, so that
+  ## its message names no column the QR drops. The collinearity check reads
+  ## the columns' levels either way.
+  dropped_vars <- character()
+  if (!include_outside_option) {
+    keep <- .check_within_variation(list(covariate_cols = X), M,
+                                    FALSE)$covariate_cols
+    if (!all(keep)) {
+      dropped_vars <- colnames(X)[!keep]
+      X <- X[, keep, drop = FALSE]
+    }
+    rm(keep)
+  }
+  X_res <- check_collinearity(X)
+  X <- X_res$mat
+  dropped_vars <- c(dropped_vars, X_res$dropped)
+  rm(X_res)
+  if (include_outside_option) {
+    .check_within_variation(list(covariate_cols = X), M, TRUE)
+  }
+  if (ncol(X) == 0L) {
+    stop("No covariate remains: the preparation dropped every column of ",
+         "`covariate_cols` (collinear columns, and without an outside option ",
+         "those that vary within no choice situation), and this model needs ",
+         "a covariate.", call. = FALSE)
+  }
 
   ## N - number of individuals / choice situations
   ids <- dt[[id_col]][!duplicated(dt[[id_col]])]  # vector of ids in *current* order
@@ -905,7 +996,7 @@ prepare_mnl_data <- function(
       situation_ids = ids,
       include_outside_option = include_outside_option,
       alt_mapping = alt_mapping,
-      dropped_cols = if(exists("dropped_vars")) dropped_vars else NULL,
+      dropped_cols = dropped_vars,
       data_spec = list(
         id_col = id_col,
         alt_col = alt_col,
