@@ -345,3 +345,31 @@ test_that("with an outside option such a covariate is estimated", {
     expect_true(all(is.finite(res$value$se)), label = model)
   }
 })
+
+test_that("a start or names written for a dropped column stop, whatever scale_vars", {
+  # run_nestlogit() checks a start's length unscaled too. Before, a start one
+  # value too long reached the optimizer, which stopped with an error about
+  # the nest parameters (nloptr) or returned a coefficient named NA (optim).
+  # run_mnlogit() takes no start.
+  d <- lwv_data(22L)
+  # x, age, the two nests' parameters, three constants: age is dropped
+  theta7 <- c(0.5, 0, 0.5, 0.5, 0, 0, 0)
+  for (sv in c("none", "bhhh")) {
+    for (opt in c("nloptr", "optim")) {
+      expect_error(suppressWarnings(lwv_fit(
+        "nl", d, c("x", "age"), theta_init = theta7, scale_vars = sv,
+        optimizer = opt)),
+        "`theta_init` must have one value per parameter (6); got 7.",
+        fixed = TRUE, label = paste(sv, opt))
+    }
+  }
+  expect_error(suppressWarnings(lwv_fit(
+    "nl", d, c("x", "age"),
+    param_names = c("x", "age", "l1", "l2", "a2", "a3", "a4"))),
+    "`param_names` has 7 names; the model has 6 parameters.", fixed = TRUE)
+  # A start written for the columns kept is used, unscaled too
+  f <- suppressWarnings(lwv_fit("nl", d, c("x", "age"),
+                                theta_init = theta7[-2L], scale_vars = "none"))
+  expect_identical(names(coef(f))[1L], "x")
+  expect_length(coef(f), 6L)
+})

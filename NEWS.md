@@ -733,11 +733,16 @@ designs of their own, described where they appear.
   and stop when no covariate remains, since these models need one: a model
   whose only covariate is such a column now stops, where it was fitted, and
   one whose columns collinearity drops to none stops in the preparation
-  rather than in the fit ("K must be positive, got 0"). As in the mixed
-  logit, the comparison is exact and takes each column alone, such columns
-  are dropped before collinear ones are looked for, and without an outside
-  option a column of zeros among others gets this warning rather than the
-  collinearity message. The
+  rather than in the fit ("K must be positive, got 0"). A start
+  (`theta_init`) or `param_names` written for a dropped column's coefficient
+  stops with the usual error for a wrong length: `run_nestlogit()` now checks
+  a start's length whatever `scale_vars` is, where with
+  `scale_vars = "none"` a start one value too long stopped with an error
+  about the nest parameters, or with `optimizer = "optim"` returned a
+  coefficient named NA. As in the mixed logit, the comparison is exact and
+  takes each column alone, such columns are dropped before collinear ones are
+  looked for, and without an outside option a column of zeros among others
+  gets this warning rather than the collinearity message. The
   collinearity check is unchanged: it reads the columns' levels, so a set of
   columns that depends only within choice situations (`x` next to
   `x + age`, or a dummy for every alternative) keeps all its columns, and a
