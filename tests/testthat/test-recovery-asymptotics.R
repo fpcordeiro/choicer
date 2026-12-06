@@ -249,9 +249,14 @@ test_that("mc_asymptotics leaves a truth common to all replications as it was", 
   mc <- single_param_mc(estimates, rep(0.3, R), true = 1.1)
   out <- mc_asymptotics(mc)
 
+  # sd() as mc_asymptotics() calls it, with na.rm = TRUE: R runs sd(x) and
+  # sd(x, na.rm = TRUE) through different C loops (cov_na_1() and
+  # cov_complete1() in stats), and CRAN's macOS build rounds the two
+  # differently in the last bit on these draws. mean(x, na.rm = TRUE) only
+  # drops NAs before the routine mean(x) calls, so mean() needs no such care.
   expect_identical(out$true, 1.1)
   expect_identical(out$bias, mean(estimates) - 1.1)
-  expect_identical(out$sd_emp, stats::sd(estimates))
+  expect_identical(out$sd_emp, stats::sd(estimates, na.rm = TRUE))
   expect_identical(out$bias_w, mean(choicer:::.winsorize(estimates)) - 1.1)
   expect_identical(out$mean_z, mean((estimates - 1.1) / 0.3))
 })
@@ -264,8 +269,10 @@ test_that("mc_asymptotics keeps the spread where a common truth is not finite", 
   estimates <- stats::rnorm(R, mean = 0.5, sd = 0.1)
   for (truth in c(NA_real_, -Inf)) {
     out <- mc_asymptotics(single_param_mc(estimates, rep(0.1, R), true = truth))
-    expect_identical(out$sd_emp, stats::sd(estimates))
-    expect_identical(out$sd_emp_w, stats::sd(choicer:::.winsorize(estimates)))
+    # (na.rm = TRUE as mc_asymptotics() calls sd(): see the test above)
+    expect_identical(out$sd_emp, stats::sd(estimates, na.rm = TRUE))
+    expect_identical(out$sd_emp_w,
+                     stats::sd(choicer:::.winsorize(estimates), na.rm = TRUE))
     expect_equal(out$se_ratio, 0.1 / stats::sd(estimates))
     expect_true(out$pass_se_ratio)
   }
