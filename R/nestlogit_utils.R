@@ -45,9 +45,12 @@
 #'   per nest of two or more alternatives) and the constants. If \code{NULL}:
 #'   0 for the coefficients and constants, 0.5 for each nest parameter. A nest
 #'   parameter started below \eqn{10^{-4}}{1e-4} warns: from there the optimizer
-#'   can stop far from the maximum whatever its code says.
+#'   can stop far from the maximum whatever its code says. The coefficients
+#'   are those of the columns the preparation keeps (see "Covariates that vary
+#'   within no choice situation"); a start of another length stops.
 #' @param param_names Optional vector of parameter names, which must be
-#'   unique. If \code{NULL}, default names are generated.
+#'   unique, one per parameter, so for the columns the preparation keeps. If
+#'   \code{NULL}, default names are generated.
 #' @param optimizer Optimizer to use: \code{"nloptr"} (default), \code{"optim"},
 #'   or a custom function. See \code{\link{run_mnlogit}} for details.
 #' @param control List of optimizer-specific control parameters. With
@@ -505,7 +508,12 @@ run_nestlogit <- function(
     sX <- .column_scales(input_data$X, scale_vars)
     .assert_scales_ok(sX, scale_vars, "fixed-coefficient")
   }
-  if (scale_vars != "none") .check_theta_init(theta_init, n_params)
+  # One finite value per parameter, whatever scale_vars. Unscaled, a start of
+  # another length reached the optimizer, which stopped with an error about
+  # the nest parameters (nloptr) or returned a coefficient named NA (optim).
+  # A start written for a column the preparation dropped is one value too
+  # long.
+  .check_theta_init(theta_init, n_params)
   # A start that near the bound overwhelms any coordinates: a likelihood falling
   # like 1/lambda drives the first steps to dissimilarities in the thousands, or
   # the line search gives up, and the optimizer's code need not say so.
