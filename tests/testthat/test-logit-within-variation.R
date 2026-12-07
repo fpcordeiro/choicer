@@ -8,7 +8,8 @@
 # utility difference, in the nested logit whatever the nests, and is not
 # identified: the preparation drops it with a warning (class
 # choicer_unidentified_covariates). With an outside option it moves the
-# inside alternatives against it and is kept, with a message.
+# inside alternatives against it and is kept, with a message; a lone column
+# of zeros, which moves nothing, stops the preparation.
 
 # N situations of J = 4 alternatives, in prepared order, in two nests of two,
 # so that the nests split every situation's alternatives. `age` is the
@@ -206,6 +207,33 @@ test_that("the preparation stops when no covariate remains", {
     expect_error(suppressMessages(lwv_fit(model, d, c("z1", "z2"),
                                           include_outside_option = TRUE)),
                  "No covariate remains", label = model)
+  }
+})
+
+test_that("with an outside option a lone column of zeros stops, with no message", {
+  # A column of zeros enters no utility, yet the QR keeps a lone column. Kept,
+  # it got the message that it moves the inside alternatives against the
+  # outside option, and both fits reported success with every standard error
+  # NA. Next to other columns the QR drops it (the test of the drop's order).
+  d <- lwv_data(23L, outside = TRUE)
+  d$zero <- 0
+  for (model in c("mnl", "nl")) {
+    expect_no_warning(expect_no_message(expect_error(
+      lwv_prep(model, d, "zero", include_outside_option = TRUE),
+      "No covariate remains", label = model)))
+    expect_no_warning(expect_no_message(expect_error(
+      lwv_fit(model, d, "zero", include_outside_option = TRUE),
+      "No covariate remains", label = model)))
+  }
+  # A lone column that is zero in every row but one situation's is kept,
+  # with the message: it moves that situation's inside alternatives
+  d$zero[d$id == 1L] <- 1
+  for (model in c("mnl", "nl")) {
+    res <- lwv_collect(lwv_prep(model, d, "zero",
+                                include_outside_option = TRUE))
+    expect_match(res$messages, "kept: zero \\(covariate_cols\\)\\.",
+                 all = FALSE)
+    expect_identical(colnames(res$value$X), "zero", label = model)
   }
 })
 

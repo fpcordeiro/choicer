@@ -114,7 +114,9 @@ situation has two alternatives: there every covariate is such a
 covariate). With constants (\code{use_asc = TRUE} in \code{run_mnlogit()} and
 \code{run_nestlogit()}), only its variation between choice situations
 identifies its coefficient: a covariate with one value over the whole
-sample is then collinear with the constants.
+sample is then collinear with the constants. A column of zeros moves
+nothing: next to other columns the check for collinear columns drops it,
+and alone it stops the preparation, as when no covariate remains.
 
 A design built or edited by hand, or prepared by an earlier version, and
 passed as \code{input_data} is not checked. Without an outside option the

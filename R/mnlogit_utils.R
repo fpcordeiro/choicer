@@ -679,7 +679,9 @@ run_mnlogit <- function(
 #' covariate). With constants (`use_asc = TRUE` in `run_mnlogit()` and
 #' `run_nestlogit()`), only its variation between choice situations
 #' identifies its coefficient: a covariate with one value over the whole
-#' sample is then collinear with the constants.
+#' sample is then collinear with the constants. A column of zeros moves
+#' nothing: next to other columns the check for collinear columns drops it,
+#' and alone it stops the preparation, as when no covariate remains.
 #'
 #' A design built or edited by hand, or prepared by an earlier version, and
 #' passed as `input_data` is not checked. Without an outside option the
@@ -898,13 +900,22 @@ prepare_mnl_data <- function(
   dropped_vars <- c(dropped_vars, X_res$dropped)
   rm(X_res)
   if (include_outside_option) {
+    ## A column of zeros enters no utility. Next to other columns the QR
+    ## drops it (and without an outside option the check above does), but the
+    ## QR never drops a lone column: that one is dropped here, so that the
+    ## preparation stops below. Kept, it got the message that it moves the
+    ## inside alternatives against the outside option, and the fit reported
+    ## every standard error NA. min() and max() read X in place.
+    if (ncol(X) == 1L && isTRUE(min(X) == 0) && isTRUE(max(X) == 0)) {
+      X <- X[, 0L, drop = FALSE]
+    }
     .check_within_variation(list(covariate_cols = X), M, TRUE)
   }
   if (ncol(X) == 0L) {
     stop("No covariate remains: the preparation dropped every column of ",
-         "`covariate_cols` (collinear columns, and without an outside option ",
-         "those that vary within no choice situation), and this model needs ",
-         "a covariate.", call. = FALSE)
+         "`covariate_cols` (collinear columns, a lone column of zeros, and ",
+         "without an outside option those that vary within no choice ",
+         "situation), and this model needs a covariate.", call. = FALSE)
   }
 
   ## N - number of individuals / choice situations

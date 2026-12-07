@@ -748,7 +748,10 @@ designs of their own, described where they appear.
   `x + age`, or a dummy for every alternative) keeps all its columns, and a
   combination of their coefficients stays unidentified. With an outside
   option such a covariate is kept, with a message; with constants, only its
-  variation between choice situations identifies its coefficient. A
+  variation between choice situations identifies its coefficient. A lone
+  column of zeros enters no utility and now stops the preparation either
+  way: with an outside option the collinearity check, which never drops a
+  lone column, kept it, and the fit reported every standard error NA. A
   covariate that is also an index column now stops the preparation before
   the collinearity check, whose message no longer precedes that error. An
   `input_data` built or edited by hand, or prepared by an earlier version, is
