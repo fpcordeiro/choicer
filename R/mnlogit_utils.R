@@ -684,12 +684,16 @@ run_mnlogit <- function(
 #' and alone it stops the preparation, as when no covariate remains.
 #'
 #' A design built or edited by hand, or prepared by an earlier version, and
-#' passed as `input_data` is not checked. Without an outside option the
-#' information is then singular in exact arithmetic. In floating point a
-#' column of zeros leaves it exactly singular, and every standard error is
-#' `NA`; with another such column rounding leaves it nearly, not exactly,
-#' singular, and the column's coefficient gets an estimate of no meaning and
-#' an `NA` or huge standard error.
+#' passed as `input_data` is not checked: prepare such data again with
+#' `prepare_mnl_data()` or `prepare_nl_data()`. Without an outside option
+#' such a column leaves the information singular in exact arithmetic, and
+#' what the fit reports then turns on rounding, so its standard errors cannot
+#' show that a coefficient is not identified. The information's inversion
+#' can fail, leaving every standard error `NA`, as it always does for a
+#' column of zeros. Or it can succeed, and give the column's coefficient an
+#' estimate of no meaning with a standard error of any size: `NA`, huge, or
+#' small enough to look precise (a time stamp in seconds can get one). Other
+#' coefficients' standard errors can then be `NA` too.
 #' @section Column names:
 #' No column the model uses (the id, alternative, choice, covariate, weight,
 #' cluster, nest or decision-maker column) may have a name starting with
@@ -872,8 +876,9 @@ prepare_mnl_data <- function(
   ## situation, moves every alternative's utility alike. Without an outside
   ## option it cancels from the choice probabilities, the nested logit's too
   ## (whatever the nests), so its coefficient is not identified; the
-  ## information is singular in exact arithmetic, and rounding leaves the
-  ## coefficient an NA or huge standard error. Such columns are dropped with
+  ## information is singular in exact arithmetic, and what a fit reports then
+  ## turns on rounding (every standard error NA, or the coefficient's of any
+  ## size, even one that looks precise). Such columns are dropped with
   ## a warning; with an outside option they are kept, with a message
   ## (.check_within_variation()), as in prepare_mxl_data(). The design is
   ## read in prepared order, a situation at a time, after the index columns'

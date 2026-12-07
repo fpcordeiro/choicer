@@ -118,12 +118,16 @@ nothing: next to other columns the check for collinear columns drops it,
 and alone it stops the preparation, as when no covariate remains.
 
 A design built or edited by hand, or prepared by an earlier version, and
-passed as \code{input_data} is not checked. Without an outside option the
-information is then singular in exact arithmetic. In floating point a
-column of zeros leaves it exactly singular, and every standard error is
-\code{NA}; with another such column rounding leaves it nearly, not exactly,
-singular, and the column's coefficient gets an estimate of no meaning and
-an \code{NA} or huge standard error.
+passed as \code{input_data} is not checked: prepare such data again with
+\code{prepare_mnl_data()} or \code{prepare_nl_data()}. Without an outside option
+such a column leaves the information singular in exact arithmetic, and
+what the fit reports then turns on rounding, so its standard errors cannot
+show that a coefficient is not identified. The information's inversion
+can fail, leaving every standard error \code{NA}, as it always does for a
+column of zeros. Or it can succeed, and give the column's coefficient an
+estimate of no meaning with a standard error of any size: \code{NA}, huge, or
+small enough to look precise (a time stamp in seconds can get one). Other
+coefficients' standard errors can then be \code{NA} too.
 }
 
 \section{Column names}{
