@@ -725,9 +725,11 @@ designs of their own, described where they appear.
   from the nested logit's whatever the nests, since both depend on a
   situation's utilities only through their differences: its coefficient is
   not identified. Before, the preparations kept it, and the fit reported an
-  estimate of no meaning with an NA or huge standard error: in one example,
-  1,163,291 from the multinomial logit's Hessian and NA from the nested
-  logit's, and 1.6e13 and 8.4e12 from their BHHH matrices. The preparations
+  estimate of no meaning with standard errors that turned on rounding: in
+  one example, 1,163,291 from the multinomial logit's Hessian and NA from
+  the nested logit's, and 1.6e13 and 8.4e12 from their BHHH matrices; in
+  others the inversion failed and every standard error was NA, or a time
+  stamp's standard error was small enough to look precise. The preparations
   now drop such columns of `covariate_cols` with a warning that names them
   (class `choicer_unidentified_covariates`), list them in `dropped_cols`,
   and stop when no covariate remains, since these models need one: a model
@@ -755,7 +757,8 @@ designs of their own, described where they appear.
   covariate that is also an index column now stops the preparation before
   the collinearity check, whose message no longer precedes that error. An
   `input_data` built or edited by hand, or prepared by an earlier version, is
-  not checked.
+  not checked; prepare it again, since a fit's standard errors cannot show
+  that such a coefficient is not identified.
 - **Robust and clustered variances no longer form the matrix of every decision
   maker's score** (42 GB for 2 million students with 2,620 parameters, held
   twice while it was weighted). The robust meat of `vcov(type = "robust")` and
