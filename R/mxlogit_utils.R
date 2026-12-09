@@ -825,8 +825,9 @@
 #'   \code{"warn"} (default) pins one parameter of each location dependence
 #'   at 0, with a warning, where the bounds let the others absorb the pin
 #'   (see Identification); \code{"stop"} stops instead; \code{"none"} skips
-#'   the check, and a model that is not identified is fitted as before, its
-#'   information singular and its standard errors \code{NA}. A spread
+#'   the check, and a model that is not identified is fitted as before: its
+#'   information is singular, and its standard errors are \code{NA} or,
+#'   where rounding hides the singularity, finite and of no meaning. A spread
 #'   dependence, and a lone column of zeros with an outside option, stop the
 #'   fit under \code{"warn"} and \code{"stop"} alike.
 #' @param identification_control List of settings of the check:
@@ -1081,8 +1082,8 @@
 #' one pass over the design and a walk over the units. For normal random
 #' coefficients the likelihood is exactly flat along such a direction,
 #' whatever the draws: the information is singular, and before this check
-#' the fit stopped wherever its optimizer did and reported every standard
-#' error \code{NA}.
+#' the fit stopped wherever its optimizer did, its standard errors \code{NA}
+#' or, where rounding hid the singularity, finite and of no meaning.
 #' \itemize{
 #'   \item A location dependence: within every choice situation (in every row,
 #'   with an outside option) a column is a combination of other columns (as

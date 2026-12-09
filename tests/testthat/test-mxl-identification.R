@@ -241,13 +241,23 @@ test_that("a location dependence is pinned at 0 with a warning, as the model wit
   expect_equal(coef(f)[sh], coef(f0)[sh], tolerance = 1e-7)
   expect_equal(f$se[sh], f0$se[sh], tolerance = 1e-6)
   expect_equal(f$loglik, f0$loglik, tolerance = 1e-10)
-  # "stop" stops before the draws; "none" fits as before, with every SE NA
+  # "stop" stops before the draws; "none" fits as before, to the same maximum
   expect_error(id_fit(p, identification = "stop"), class = "choicer_unidentified_specification")
   expect_error(id_fit(p, identification = "stop"), "xa is not identified: within")
-  res <- id_collect(id_fit(p, identification = "none", control = list(maxeval = 200L),
-                           loud = TRUE))
+  res <- id_collect(id_fit(p, identification = "none", control = list(maxeval = 200L)))
   expect_length(id_warnings(res), 0L)
   expect_null(res$value$pinned)
+  expect_null(res$value$identification)
+  expect_equal(res$value$loglik, f0$loglik, tolerance = 1e-8)
+  # Its information is singular only up to the rounding of x + age: whether
+  # the inversion fails turns on the last bits, which vary with the platform
+  # and, at two threads, from run to run. With xa an exact copy of x, the
+  # information's two rows are equal bit for bit, the inversion fails every
+  # time, and its message names the flat direction.
+  p_copy <- p0
+  p_copy$X <- cbind(p_copy$X, xa = p_copy$X[, "x"])
+  res <- id_collect(id_fit(p_copy, identification = "none", control = list(maxeval = 200L),
+                           loud = TRUE))
   expect_true(all(is.na(res$value$se)))
   expect_true(any(grepl("Its flat directions, one per eigenvalue below 1e-10 of the largest: x, xa (pin xa)",
                         res$messages, fixed = TRUE)))
