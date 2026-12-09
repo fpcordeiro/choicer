@@ -436,7 +436,8 @@ test_that("a dependence within situations alone drops no column", {
   # make the other alternatives' utility differences from it uncorrelated:
   # all three are kept. So are x and x + age (age a decision maker's), whose
   # coefficients a bound on one of them identifies: pinned at 0 on x, the
-  # fit is the one on x alone.
+  # fit is the one on x alone, standard errors included (the variance is the
+  # free parameters').
   on.exit(set_omp_threads(2L), add = TRUE)
   set_omp_threads(1L)
   d <- wv_data(96L)
@@ -466,6 +467,8 @@ test_that("a dependence within situations alone drops no column", {
   expect_identical(coef(f1)[["x"]], 0)
   expect_equal(coef(f1)[["xa"]], coef(f0)[["x"]], tolerance = 1e-4)
   expect_equal(f1$loglik, f0$loglik, tolerance = 1e-6)
+  expect_true(is.na(f1$se[["x"]]))
+  expect_equal(f1$se[["xa"]], f0$se[["x"]], tolerance = 1e-3)
 })
 
 test_that("the record of the drops is read only while W has the columns kept", {

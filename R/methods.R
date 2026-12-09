@@ -525,19 +525,23 @@ summary.choicer_mxl <- function(object, gof = TRUE, print_asc = 20L, ...) {
 
   # Apply delta method for log-normal mu and Cholesky -> Sigma. Without a
   # variance (a singular information, or one that failed at fit time) the
-  # estimates are transformed alike and their standard errors stay NA.
+  # estimates are transformed alike and their standard errors stay NA. A
+  # parameter pinned by lower == upper is known there (.vcov_pins_known()).
+  pinned <- object[["pinned", exact = TRUE]]
   if (!is.null(object$param_map)) {
     delta_result <- apply_mxl_delta_method(
       est_theta = est,
       se = se,
-      vcov_mat = object$vcov,
+      vcov_mat = .vcov_pins_known(object),
       param_map = object$param_map,
       rc_dist = object$rc_dist,
       rc_correlation = object$rc_correlation,
-      rc_mean = object$rc_mean
+      rc_mean = object$rc_mean,
+      pinned = pinned
     )
     est <- delta_result$estimates
     se <- delta_result$se
+    known <- delta_result$known
   }
 
   # Display names: L_ij -> Sigma_ij, Mu_x -> exp(Mu_x) for log-normal
@@ -551,6 +555,12 @@ summary.choicer_mxl <- function(object, gof = TRUE, print_asc = 20L, ...) {
     se = se,
     param_names = display_names
   )
+  # Rows that the pins make known are marked: a pinned parameter's own, and
+  # a covariance entry that moves with no free parameter
+  if (length(pinned)) {
+    if (is.null(object$param_map)) known <- seq_along(est) %in% pinned
+    coef_table$Signif[known] <- "pinned"
+  }
 
   out <- structure(
     list(
@@ -579,6 +589,13 @@ summary.choicer_mxl <- function(object, gof = TRUE, print_asc = 20L, ...) {
   )
   # concentrate_out_asc = "blp": the targets' source (absent otherwise)
   out$share_targets <- object$share_targets$source
+  # the pinned parameters, by their names in coef(): the identification
+  # check's, and the bounds'
+  if (length(pinned)) {
+    by_check <- names(pinned) %in% names(object$identification$pinned)
+    out$pinned <- list(check = names(pinned)[by_check],
+                       bounds = names(pinned)[!by_check])
+  }
   .summary_variance_error(out, object)
 }
 
@@ -610,6 +627,15 @@ print.summary.choicer_mxl <- function(x, print_asc = x$print_asc %||% 20L, ...) 
   cat(model_display_name(x$model), "model\n\n")
   print_coef_table(x$coefficients[selection$rows, , drop = FALSE])
   .print_asc_note(selection)
+  if (!is.null(x$pinned)) {
+    if (length(x$pinned$check)) {
+      cat("Not identified, so pinned at 0 (see the fit's warning):",
+          paste(x$pinned$check, collapse = ", "), "\n")
+    }
+    if (length(x$pinned$bounds)) {
+      cat("Pinned by lower = upper:", paste(x$pinned$bounds, collapse = ", "), "\n")
+    }
+  }
   cat("\n")
   if (!is.null(x$sigma)) {
     cat("Random coefficient covariance (Sigma):\n")
@@ -1345,13 +1371,20 @@ predict.choicer_mxl <- function(object, type = c("probabilities", "shares"),
 #' @param rc_dist Integer vector of distribution types
 #' @param rc_correlation Logical whether correlated
 #' @param rc_mean Logical whether mu estimated
-#' @returns List with transformed estimates and se
+#' @param pinned The positions of the parameters pinned by `lower == upper`,
+#'   whose rows and columns of `vcov_mat` are 0 (`.vcov_pins_known()`); a
+#'   covariance entry that moves with none of the free ones is known, and its
+#'   standard error NA.
+#' @returns List with transformed estimates and se, and `known` (logical, the
+#'   entries the pins determine: a pinned parameter's own transform, and a
+#'   covariance entry that moves with no free parameter)
 #' @noRd
 apply_mxl_delta_method <- function(est_theta, se, vcov_mat,
                                    param_map, rc_dist, rc_correlation,
-                                   rc_mean) {
+                                   rc_mean, pinned = NULL) {
   est <- est_theta
   se_out <- se
+  known <- seq_along(est_theta) %in% pinned
 
   K_w <- length(rc_dist)
 
@@ -1388,9 +1421,16 @@ apply_mxl_delta_method <- function(est_theta, se, vcov_mat,
     }
     V_sigma <- J_mat %*% vcov_L %*% t(J_mat)
     se_out[idx_sigma] <- sqrt(diag(V_sigma))
+    # An entry that moves with no free parameter is known: no standard error
+    if (length(pinned)) {
+      free_L <- !idx_sigma %in% pinned
+      fixed <- rowSums(J_mat[, free_L, drop = FALSE] != 0) == 0
+      se_out[idx_sigma[fixed]] <- NA_real_
+      known[idx_sigma] <- fixed
+    }
   }
 
-  list(estimates = est, se = se_out)
+  list(estimates = est, se = se_out, known = known)
 }
 
 # --- Post-estimation generics ------------------------------------------------

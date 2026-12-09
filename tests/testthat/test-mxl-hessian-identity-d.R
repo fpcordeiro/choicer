@@ -651,7 +651,8 @@ test_that("an unidentified covariate leaves Hessian-based standard errors NA on 
   # decision maker takes the direct formula. The fits are the same, and so is
   # the singular information. prepare_mxl_data() drops such a covariate
   # (test-mxl-within-variation.R), so the design is edited after it, as a
-  # design built by hand can be.
+  # design built by hand can be, and the identification check, which would
+  # pin age at 0 (test-mxl-identification.R), is skipped.
   on.exit(set_omp_threads(2L), add = TRUE)
   set_omp_threads(1L)
   set.seed(619)
@@ -668,7 +669,7 @@ test_that("an unidentified covariate leaves Hessian-based standard errors NA on 
     draws[1L, 1L, ] <- first
     fit <- suppressMessages(run_mxlogit(
       input_data = a, eta_draws = draws, use_asc = FALSE, rc_mean = FALSE,
-      scale_vars = "none", se_method = "hessian"))
+      scale_vars = "none", se_method = "hessian", identification = "none"))
     inside <- mxl_hessian_identity_d_units(coef(fit), a$X, a$W, a$alt_idx,
                                            a$choice_idx, a$M, a$weights, draws,
                                            rc_dist = 0L, rc_correlation = FALSE,
