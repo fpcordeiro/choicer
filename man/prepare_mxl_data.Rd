@@ -106,9 +106,11 @@ outside option those that vary within no choice situation (see
 below), then collinear ones.
 \item \code{data_spec}: List with column-name metadata (incl. \code{person_col}).
 \item \code{random_var_dropped}: Only where columns of \code{random_var_cols}
-were dropped: their positions in it, as a list of \code{within} (varying
-within no choice situation) and \code{collinear}. \code{run_mxlogit()} reads
-it to match \code{rc_dist} and bounds to the kept columns.
+were dropped, or kept back from the collinearity check (see below):
+their positions in it, as a list of \code{within} (varying within no
+choice situation), \code{collinear} and, where columns were kept back,
+\code{kept_back} (at the end of \code{W}, in this order). \code{run_mxlogit()} reads
+it to match \code{rc_dist} and bounds to the columns of \code{W}.
 }
 }
 \description{
@@ -145,7 +147,9 @@ alone: a covariate whose values differ across a situation's alternatives
 only by rounding is not found, and leaves the information nearly singular.
 Nor is a combination of columns that varies within no situation (\code{x} and
 \code{x + age} differ by \code{age}), which leaves a combination of their fixed
-coefficients, or of their random coefficients' means, unidentified. Such a
+coefficients, or of their random coefficients' means, unidentified:
+\code{run_mxlogit()} finds it before the draws and pins one of them at 0, with a
+warning (see "Identification" in its help). Such a
 characteristic can still
 shift choices through its interaction with an alternative's attribute or
 constant. Dropping a random coefficient's column moves the random
@@ -157,18 +161,37 @@ column of no use to the likelihood cannot decide which column that check
 drops: entered after a task's start time (a timestamp, one value per
 task), its end time is too close to it at that scale for the QR, which
 would drop the end and keep the start. The check for collinear columns
-reads the columns' levels, as before, so a set of columns that depends
-only within choice situations keeps all of its columns. A random intercept
-for every alternative is such a set. The intercepts enter the likelihood
-only through their differences across alternatives, whose covariance has
+reads the columns' levels, as before, and drops nothing more; two rules
+keep back columns it drops, in their place in \code{X} and at the end of \code{W}
+(where the other random coefficients keep their dimensions of the Halton
+sequence, and \code{rc_dist} given for \code{random_var_cols} follows them). Without an outside
+option a common origin cancels from every utility difference, so a column
+comes back when the check run on the columns centered on their sample
+means keeps it: two timestamps that differ by seconds look collinear at
+their levels, not as deviations from their means. And under a diagonal
+Cholesky factor the columns of \code{random_var_cols} that it drops all come
+back when the choice situations (a panel's decision makers) identify
+every random coefficient's spread, columns kept back included: with
+random coefficients on \code{w1}, \code{w2} and \code{w1 + w2}, the third's spread is the
+covariance of the first two's effects, which the choices reveal, where
+dropping the third would restrict them to be uncorrelated (the model
+differs). Where they do not identify every spread the
+drop stands, and a message says when it restricts the model, the
+dropped columns' spreads making the kept columns' coefficients covary in
+a way the choices reveal (\code{rc_correlation = TRUE} estimates that
+covariance). A set of columns that depends only within choice situations
+keeps all of its columns; the fit decides what its parameters identify
+(see "Identification" in \code{run_mxlogit()}'s help). A random intercept for
+every alternative is such a set. The intercepts enter the likelihood only
+through their differences across alternatives, whose covariance has
 J(J - 1)/2 entries for J alternatives. With three or more alternatives
 and a diagonal Cholesky factor (J spreads), dropping one intercept would
-make the other alternatives' differences from it uncorrelated, while a
-panel's repeated choices identify every spread. With two alternatives, or
-with a full factor (J(J + 1)/2 entries), the intercepts have more
-parameters than that covariance has entries: leave one intercept out,
-which normalizes rather than restricts. At their scale, two timestamps
-that differ by seconds still look collinear to the check.
+make the other alternatives' differences from it uncorrelated, while the
+choices identify every spread. With two alternatives, or with a full
+factor (J(J + 1)/2 entries), the intercepts have more parameters than that
+covariance has entries, and the fit stops before the draws: leave one
+intercept out, which under a full factor normalizes rather than
+restricts.
 
 With an outside option such a covariate moves the inside alternatives
 against the outside option and is kept, with a message (none where no
@@ -187,11 +210,13 @@ choice sets. The shares of a single choice situation cannot: free
 constants match them at any spread.
 
 A design built or edited by hand, or prepared by an earlier version, and
-passed as \code{input_data} is not checked: without an outside option, the
-Hessian's rows for such a
-covariate are zero there, the information is singular, and every standard
-error taken from the Hessian (\code{se_method} \code{"hessian"}, \code{"sandwich"} and
-\code{"cluster"}) is \code{NA}.
+passed as \code{input_data} skips these drops. Without an outside option,
+\code{run_mxlogit()} then pins such a covariate's fixed coefficient or random
+coefficient's mean at 0, with a warning, and stops for its spread (see
+"Identification" in its help); with \code{identification = "none"} the
+Hessian's rows for such a covariate are zero, the information is singular,
+and every standard error taken from the Hessian (\code{se_method} \code{"hessian"},
+\code{"sandwich"} and \code{"cluster"}) is \code{NA}.
 }
 
 \section{Column names}{

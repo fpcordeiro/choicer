@@ -28,10 +28,13 @@
 #' @param V Variance-covariance block: 2x2 of \code{c(num, den)} for
 #'   \code{"linear"}/\code{"logshift"}, 1x1 of \code{den} for \code{"unit"}.
 #' @param kind One of \code{"linear"}, \code{"logshift"}, \code{"unit"}.
+#' @param free For a fit with pins, which of the parameters involved are
+#'   free; a ratio whose gradient vanishes on all of them is known, with an
+#'   NA standard error. NULL otherwise.
 #' @returns List with \code{estimate} and \code{se} (NA when the variance is
 #'   unavailable or negative).
 #' @noRd
-.wtp_delta_ratio <- function(num, den, V, kind = "linear") {
+.wtp_delta_ratio <- function(num, den, V, kind = "linear", free = NULL) {
   if (kind == "unit") {
     estimate <- -1 / den
     grad <- 1 / den^2
@@ -45,6 +48,7 @@
   }
   var_g <- as.numeric(t(grad) %*% V %*% grad)
   se <- if (is.finite(var_g) && var_g >= 0) sqrt(var_g) else NA_real_
+  if (!is.null(free) && !any(grad[free] != 0)) se <- NA_real_
 
   list(estimate = estimate, se = se)
 }
@@ -163,9 +167,19 @@
 
   object <- ensure_vcov(object)
   cf <- object$coefficients
-  V <- object$vcov
+  # a parameter pinned by lower == upper is known: variance 0 here
+  V <- .vcov_pins_known(object)
+  pinned <- object[["pinned", exact = TRUE]]
   price_idx <- .wtp_price_index(object, price_var)
   theta_p <- unname(cf[price_idx])
+  # the identification check's pins are not identified: no willingness to
+  # pay divides by one, and one over a price has no standard error
+  by_check <- object$identification$pinned
+  if (price_idx %in% by_check) {
+    stop("The coefficient of '", price_var, "' is not identified, so the fit ",
+         "pinned it at 0 (see its warning): willingness to pay in its units ",
+         "is undefined.", call. = FALSE)
+  }
 
   n <- length(rows)
   labels <- vapply(rows, function(r) r$label, character(1))
@@ -183,9 +197,10 @@
       matrix(NA_real_, length(par_idx), length(par_idx))
     }
     num <- if (r$kind == "unit") NA_real_ else unname(cf[r$idx])
-    res <- .wtp_delta_ratio(num, theta_p, Vr, kind = r$kind)
+    res <- .wtp_delta_ratio(num, theta_p, Vr, kind = r$kind,
+                            free = if (length(pinned)) !par_idx %in% pinned)
     est[i] <- res$estimate
-    se[i] <- res$se
+    se[i] <- if (!is.na(r$idx) && r$idx %in% by_check) NA_real_ else res$se
   }
 
   q <- stats::qnorm(1 - (1 - level) / 2)

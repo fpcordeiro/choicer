@@ -761,7 +761,9 @@
 #' @param type One of `"hessian"`, `"bhhh"`, `"robust"`, `"cluster"`.
 #' @param cluster,what As `.assemble_score_vcov()` takes them.
 #' @param gp Draw arguments from `.mxl_gen_params()`, or NULL.
-#' @returns `.blp_vcov()`'s list.
+#' @returns `.blp_vcov()`'s list; for a fit with pins, its `vcov` and `se`
+#'   on all the parameters, NA where pinned, and `It` on the free continuous
+#'   ones.
 #' @noRd
 .blp_fit_vcov <- function(object, type, cluster = NULL, gp = NULL,
                           what = "`cluster`") {
@@ -835,8 +837,26 @@
                                   alpha = ka$alpha,
                                   market = if (!sample) tg$unit_market)))
   }
+  D <- if (!(sample && model_based)) D
+  # A fit with pins (.free_params()): the free continuous parameters' blocks,
+  # the constants after them; the pinned rows and columns of the result NA
+  free <- .free_params(object)
+  if (!is.null(free)) {
+    fc <- intersect(free, seq_len(n_c))
+    keep <- c(fc, di)
+    info <- info[keep, keep, drop = FALSE]
+    jac$jacobian <- jac$jacobian[keep, keep, drop = FALSE]
+    if (!is.null(meat)) {
+      meat$meat <- meat$meat[keep, keep, drop = FALSE]
+      meat$A_c <- meat$A_c[fc, , drop = FALSE]
+    }
+    if (!is.null(D)) D <- D[, fc, drop = FALSE]
+    res <- .blp_vcov(info, jac, switch(type, robust = "sandwich", type), tv, meat,
+                     length(fc), D = D)
+    return(.embed_free(res, keep, n))
+  }
   .blp_vcov(info, jac, switch(type, robust = "sandwich", type), tv, meat, n_c,
-            D = if (!(sample && model_based)) D)
+            D = D)
 }
 
 #' The outer objective's Hessian of a share-matching fit, by differences

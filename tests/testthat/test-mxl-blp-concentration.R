@@ -182,7 +182,8 @@ test_that("the sample's own shares are matched, and the fit is certified", {
 
 test_that("without heterogeneity the estimates are the logit's", {
   # W = 0: the share equations of the sample's shares are the logit's
-  # first-order conditions for the constants, and L moves nothing
+  # first-order conditions for the constants, and L moves nothing (so the
+  # identification check, which stops on a column of zeros, is skipped)
   set_omp_threads(1L)
   on.exit(set_omp_threads(2L), add = TRUE)
   dt <- blpc_data(603, N = 500L)
@@ -193,6 +194,7 @@ test_that("without heterogeneity the estimates are the logit's", {
   fb <- suppressMessages(suppressWarnings(run_mxlogit(
     input_data = d, eta_draws = get_halton_normals(20L, length(d$M), 1L),
     concentrate_out_asc = "blp", scale_vars = "none", theta_init = rep(0, 7L),
+    identification = "none",
     control = list(xtol_rel = 1e-12, ftol_rel = 1e-14, maxeval = 2000L))))
   mn <- suppressMessages(run_mnlogit(
     data = dt, id_col = "id", alt_col = "alt", choice_col = "choice",
