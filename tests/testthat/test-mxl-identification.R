@@ -287,6 +287,30 @@ test_that("a spread dependence stops the fit, naming the covariance combination"
   expect_length(id_warnings(res), 0L)
 })
 
+test_that("the spread stop writes the flat direction in the columns' own units", {
+  # Half the situations vary along (w1, c w1), half along w1 alone: they
+  # reveal Sigma_11 and 2 c Sigma_21 + c^2 Sigma_22, so the likelihood is
+  # flat along (Sigma_21, Sigma_22) = (c, -2), whatever the columns' norms
+  sim <- function(c) {
+    set.seed(7L)
+    N <- 600L
+    J <- 3L
+    d <- data.frame(id = rep(seq_len(N), each = J), alt = rep(seq_len(J), N))
+    d$x <- stats::rnorm(nrow(d))
+    d$w1 <- stats::rnorm(nrow(d))
+    u <- rep(stats::rnorm(N), each = J)
+    d$w2 <- ifelse(rep(seq_len(N) <= N / 2, each = J), c * d$w1 + u, u)
+    d$choice <- as.integer(d$alt == rep(sample(J, N, TRUE), each = J))
+    prepare_mxl_data(d, "id", "alt", "choice", "x", c("w1", "w2"), rc_correlation = TRUE)
+  }
+  expect_error(id_fit(sim(1)), "no choice situation reveals 0.5 Sigma_21 - Sigma_22 (",
+               fixed = TRUE)
+  expect_error(id_fit(sim(10)), "no choice situation reveals Sigma_21 - 0.2 Sigma_22 (",
+               fixed = TRUE)
+  expect_error(id_fit(sim(1000)), "no choice situation reveals Sigma_21 - 0.002 Sigma_22 (",
+               fixed = TRUE)
+})
+
 test_that("a correlation that no situation of a cross-section reveals stops; a panel's passes", {
   sim <- function(panel) {
     set.seed(101L)

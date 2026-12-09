@@ -790,6 +790,7 @@
       h <- 1e-6
       Sp <- tcrossprod(.mxl_chol((gp$theta + h * v)[sp$idx$L], sp$K_w, sp$rcc))
       Sm <- tcrossprod(.mxl_chol((gp$theta - h * v)[sp$idx$L], sp$K_w, sp$rcc))
+      # Sigma's change along it, in the unit-norm columns' units
       dr$dsigma <- (Sp - Sm) / (2 * h) * tcrossprod(g$scaleW)
     }
     dr$v <- NULL
@@ -876,23 +877,29 @@
 
 #' A covariance combination, written out
 #'
-#' The functional <dsigma, Sigma_n> on the normalized covariance, in natural
-#' units: the coefficient of Sigma_ij (i >= j) is dsigma_ij s_i s_j, doubled
-#' off the diagonal, scaled so that the largest is 1.
+#' A spread direction's change of Sigma in the columns' own units: Sigma_ij
+#' (i >= j) moves by dsigma_ij / (s_i s_j), scaled so that the largest move
+#' is 1. The likelihood is flat along it, and as a combination of Sigma's
+#' entries no unit reveals it: a revealed combination r has r . d = 0 along
+#' every flat direction d, and this one has d . d > 0. Entries below 1e-6 of
+#' the largest are left out, judged in the unit-norm columns' units, where
+#' rounding is even across columns.
+#' @param dsigma The direction's change of the unit-norm columns' covariance.
+#' @param scaleW The columns' scales s (a unit-norm column is the column / s).
 #' @noRd
 .ident_sigma_text <- function(dsigma, scaleW) {
   K <- nrow(dsigma)
-  w <- dsigma * tcrossprod(scaleW)
   i <- rep(seq_len(K), seq_len(K))
   j <- sequence(seq_len(K))
-  cf <- w[cbind(i, j)] * ifelse(i == j, 1, 2)
-  cf <- cf / max(abs(cf))
-  keep <- abs(cf) > 1e-3
+  du <- dsigma[cbind(i, j)]
+  keep <- abs(du) > 1e-6 * max(abs(du))
   if (!any(keep)) return("a covariance")
-  cf <- cf[keep]
+  cf <- (du / (scaleW[i] * scaleW[j]))[keep]
+  cf <- cf / max(abs(cf))
   lab <- sprintf("Sigma_%d%d", i[keep], j[keep])
   if (cf[1L] < 0) cf <- -cf
-  mag <- ifelse(abs(abs(cf) - 1) < 1e-3, "", paste0(format(signif(abs(cf), 2)), " "))
+  mag <- ifelse(abs(abs(cf) - 1) < 1e-3, "",
+                paste0(formatC(abs(cf), digits = 2L, format = "g"), " "))
   terms <- paste0(mag, lab)
   sgn <- ifelse(cf < 0, " - ", " + ")
   paste0(terms[1L], paste0(sgn[-1L], terms[-1L], collapse = ""))
