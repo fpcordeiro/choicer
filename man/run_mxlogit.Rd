@@ -943,9 +943,10 @@ without the check, names its flat directions, one parameter to pin in
 each (at most \code{max_asc} constants). The walk over the units stops as
 soon as the units read identify all that the pooled design can: a model
 that is identified reads few, one whose spread they do not identify reads
-them all before it stops (about 0.3 seconds a million for units of one row, such as a
-cross-section's situations with one inside alternative and an outside
-option, and 25 seconds a million for others).
+them all before it stops (at one thread, about 0.35 seconds a million for
+units of one row, such as a cross-section's situations with one inside
+alternative and an outside option, and 30 seconds a million for
+others).
 }
 
 \section{Covariates that vary within no choice situation}{

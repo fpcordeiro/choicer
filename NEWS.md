@@ -835,15 +835,16 @@ designs of their own, described where they appear.
   bit for bit, as are its 1,242 mixed logit preparations and every multinomial
   and nested logit preparation and fit that both versions ran; the check
   flagged four fits, all in tests of unidentified models. It costs about what
-  the preparation costs: at one thread, 1.0 s for a cross-section of a million
-  choice situations of five alternatives (three fixed and two random
-  coefficients, four constants), whose preparation took 0.8 s, and 0.4 s for a
-  panel of 200,000 decision makers with five situations each, whose
-  preparation took 1.2 s. With 499 constants the structural tests took 0.17 s,
-  where the joint summary took 39 s. When the spread is identified the walk
-  stops early (in the package's tests it read a median of 0.8% of the units);
-  when it is not, it reads every unit before the fit stops, about 0.3 s a
-  million units of one row and 25 s a million others. Beyond the design, it
+  the preparation costs: at one thread, 0.65 s for a cross-section of a
+  million choice situations of five alternatives (three fixed and two random
+  coefficients, four constants), whose preparation took 0.7 to 0.8 s, and
+  0.4 s for a panel of 200,000 decision makers with five situations each,
+  whose preparation took 1.2 s, with a diagonal Cholesky factor or a full one.
+  With 499 constants the structural tests took 0.07 s, where the joint
+  summary took 38 s. When the spread is identified the walk stops early (in
+  the package's tests it read a median of 0.8% of the units); when it is not,
+  it reads every unit before the fit stops, about 0.35 s a million units of
+  one row and 30 s a million others. Beyond the design, it
   holds about one chunk's temporaries, which from 2^22 rows it collects as
   it goes: 0.08 to 0.09 GB with 53 columns, at 5 to 20 million rows.
 - **Parameters pinned by `lower == upper` are known in the variance**, the
