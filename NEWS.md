@@ -646,23 +646,25 @@ designs of their own, described where they appear.
   the standard errors move by up to 4.8e-5 relative and the estimates by up
   to 2.4e-6.
 - **In a design built by hand, a covariate that varies within no choice
-  situation, with no outside option, now leaves every Hessian-based standard
-  error of a mixed logit NA.** Such a covariate (a decision maker's age
+  situation, with no outside option, no longer gets standard errors of no
+  meaning from a mixed logit.** Such a covariate (a decision maker's age
   entered alone, say) cancels from every utility difference and is not
-  identified. Its row and column of the Hessian are now exactly zero, so the
-  information is singular: `se_method = "hessian"` (the default),
-  `"sandwich"` and `"cluster"`, whose bread is that Hessian, say so and
-  report every standard error as NA. Before, rounding gave the covariate
-  finite standard errors of no meaning (414,284 from the Hessian and 0.021
-  from the sandwich in one example). `se_method = "bhhh"` is unchanged: the
-  outer product of the scores still gives such a covariate a huge but finite
-  standard error (8.5e12 in the same example), so a finite BHHH standard
-  error does not show that a coefficient is identified. `prepare_mxl_data()`,
-  and so `run_mxlogit()`, now drops such a covariate (next item), so this
-  concerns an `input_data` built or edited by hand, or prepared by an
-  earlier version. To let such a
-  characteristic shift choices, interact it with an alternative's attribute
-  or constant.
+  identified. `run_mxlogit()`'s identification check (below) now pins its
+  coefficient at 0, with a warning, and the other parameters' standard
+  errors are those of the model without it. With `identification = "none"`,
+  its row and column of the Hessian are now exactly zero, so the information
+  is singular: `se_method = "hessian"` (the default), `"sandwich"` and
+  `"cluster"`, whose bread is that Hessian, say so and report every standard
+  error as NA. Before, rounding gave the covariate finite standard errors of
+  no meaning (414,284 from the Hessian and 0.021 from the sandwich in one
+  example). `se_method = "bhhh"` is unchanged there: the outer product of the
+  scores still gives such a covariate a huge but finite standard error
+  (8.5e12 in the same example), so a finite BHHH standard error does not
+  show that a coefficient is identified. `prepare_mxl_data()`, and so
+  `run_mxlogit()`, now drops such a covariate (next item), so this concerns
+  an `input_data` built or edited by hand, or prepared by an earlier version.
+  To let such a characteristic shift choices, interact it with an
+  alternative's attribute or constant.
 - **`prepare_mxl_data()`, and so `run_mxlogit()`, drops a covariate that
   varies within no choice situation when there is no outside option, with a
   warning.** Such a covariate adds the same amount to every alternative's
@@ -678,7 +680,8 @@ designs of their own, described where they appear.
   none of them is dropped too. The comparison is exact and takes each column
   alone: a combination of columns that varies within no situation (`x` and
   `x + age`) still leaves a combination of their fixed coefficients, or of
-  their random coefficients' means, unidentified. Dropping a random
+  their random coefficients' means, unidentified, which `run_mxlogit()` now
+  finds and pins (below). Dropping a random
   coefficient's column moves the random coefficients after it to other
   dimensions of the Halton sequence, so their estimates move by simulation
   error. Such columns are dropped before collinear ones are looked for, as
@@ -687,12 +690,13 @@ designs of their own, described where they appear.
   timestamp, which the QR finds collinear with it at that scale). A column
   of zeros among others is such a column, so without an outside option it
   now gets this warning rather than the collinearity message. The
-  collinearity check itself is unchanged: it reads the columns' levels, so
-  it keeps a random intercept for every alternative (with three or more
-  alternatives and a diagonal Cholesky factor, dropping one would make the
-  other alternatives' utility differences from it uncorrelated; with two, or
-  a full factor, leave one out), and two timestamps that differ by seconds
-  still look collinear to it. With an outside option such a
+  collinearity check still reads the columns' levels, so it keeps a random
+  intercept for every alternative (with three or more alternatives and a
+  diagonal Cholesky factor, dropping one would make the other alternatives'
+  utility differences from it uncorrelated; with two, or a full factor, the
+  fit now stops: leave one out), and two timestamps that differ by seconds
+  look collinear to it, though without an outside option they are now kept
+  back (below). With an outside option such a
   covariate moves the inside alternatives against it and is kept, with a
   message. With constants, only its variation between choice situations
   identifies a fixed coefficient or a random coefficient's mean. A random
@@ -759,6 +763,116 @@ designs of their own, described where they appear.
   `input_data` built or edited by hand, or prepared by an earlier version, is
   not checked; prepare it again, since a fit's standard errors cannot show
   that such a coefficient is not identified.
+- **`run_mxlogit()` checks, before the draws, that the model is
+  identified** (argument `identification`). The likelihood of each unit (a
+  choice situation, or with `person_col` a decision maker's situations)
+  depends on the parameters only through the law of its utility
+  differences: their location, linear in the fixed coefficients, the
+  constants and the random coefficients' means, and their spread, the
+  random coefficients' covariance on the combinations of columns that vary
+  within the unit. The check finds the combinations of the free parameters
+  that these two moments leave undetermined: the null space of their
+  Jacobian at a generic point of the parameter space, which is
+  deterministic and leaves the random-number stream alone, from one pass
+  over the design and a walk over the units that stops once the units read
+  identify all that the pooled design can. For normal random coefficients
+  the likelihood is exactly flat along such a direction, whatever the
+  draws. Before, such a model was fitted: the optimizer stopped wherever it
+  did, and the standard errors were NA, or, where rounding hid the singular
+  information, finite and of no meaning. Under the default,
+  `identification = "warn"`:
+  - **A location dependence is pinned.** Such a dependence is a column that
+    within every choice situation is a combination of others (`x` next to
+    `x + age`), a column with one value per alternative, which the constants
+    absorb (a product characteristic in a cross-section of markets), or a
+    group of alternatives that shares no choice situation with the rest. The
+    fit sets one of its parameters to 0 and warns (class
+    `choicer_unidentified_specification`), saying what absorbs its effect,
+    and reports it as `lm()` reports an aliased coefficient: estimate 0,
+    standard error NA, marked "pinned" by `summary()`. The fit is that of the
+    model without the parameter: in our tests the estimates agree to the
+    optimizer's tolerance, and at a common estimate the standard errors agree
+    to 1e-15 under every `se_method`. It pins a random coefficient's mean
+    before a fixed coefficient, a fixed coefficient before a constant, and a
+    later column before an earlier one; a log-normal coefficient's mean
+    pinned so has its shift exp(mu) at 1. For a column with one value per
+    alternative, the warning points to projecting the estimated constants on
+    it (`vignette("mxl")`) and calls `use_asc = FALSE`, which identifies its
+    coefficient by setting the constants to zero, a restriction to test.
+  - **A spread dependence stops the fit before the draws.** This is a
+    combination of the covariance's entries that no unit reveals: the
+    correlation of two random coefficients whose columns never vary within
+    the same choice situation of a cross-section (a panel whose decision
+    makers meet both kinds of situation reveals it), or the covariance of a
+    random intercept for every alternative under a full factor. No
+    normalization of a spread is neutral, so the error names the combination
+    of Sigma's entries (`Sigma_21`, or `Sigma_11 - Sigma_22`) and the fixes:
+    leave a column out of `random_var_cols`, use a diagonal Cholesky factor,
+    or pin an entry of the factor with `lower` and `upper`.
+  - **With an outside option, a lone column of zeros stops the fit**: it
+    enters no utility.
+  - **A direction that moves a log-normal coefficient's spread passes, with
+    a message.** The log-normal's shape can identify what the two moments do
+    not; its standard errors say how well it does.
+
+  `identification = "stop"` makes a location dependence an error too, and
+  `identification = "none"` skips the check. `identification_control =
+  list(max_asc = )` (64) caps the constants the check includes in its joint
+  summary of the design; above the cap, two tests stand in for them (the
+  groups of alternatives that share choice situations, and the columns with
+  one value per alternative). A fit the check flags records it in
+  `fit$identification`. Of the 762 mixed logit fits in the package's tests,
+  the 749 that the check does not flag and that have no pins are unchanged,
+  bit for bit, as are its 1,242 mixed logit preparations and every multinomial
+  and nested logit preparation and fit that both versions ran; the check
+  flagged four fits, all in tests of unidentified models. It costs about what
+  the preparation costs: at one thread, 1.0 s for a cross-section of a million
+  choice situations of five alternatives (three fixed and two random
+  coefficients, four constants), whose preparation took 0.8 s, and 0.4 s for a
+  panel of 200,000 decision makers with five situations each, whose
+  preparation took 1.2 s. With 499 constants the structural tests took 0.17 s,
+  where the joint summary took 39 s. When the spread is identified the walk
+  stops early (in the package's tests it read a median of 0.8% of the units);
+  when it is not, it reads every unit before the fit stops, about 0.3 s a
+  million units of one row and 25 s a million others.
+- **Parameters pinned by `lower == upper` are known in the variance**, the
+  identification check's and the caller's alike. A fit records them in
+  `fit$pinned` and inverts the information of the free parameters only:
+  `vcov()` has NA rows and columns for them, `summary()` marks them
+  "pinned", and `wtp()` and the delta method behind `summary()`'s covariance
+  entries take them as known (`wtp()` stops when the check pinned the price
+  coefficient). Before, the variance kept a pinned parameter in the
+  information as if it had been estimated. In the package's tests, the
+  estimates of the eight fits in which the caller pinned a parameter are
+  unchanged, and the free parameters' standard errors moved by factors of
+  0.84 to 1.0001; with `x` pinned next to `x + age`, every standard error was
+  NA, and now only the pinned parameter's is. A parameter at an active
+  inequality bound is treated as before, as if it were interior, and a fit
+  without pins is unchanged. `logLik()`'s degrees of freedom, and so AIC and
+  BIC, still count every parameter, pinned ones included.
+- **The message of a singular information names its flat directions**, one
+  parameter to pin in each, with or without the check (for a mixed logit
+  with at most `max_asc` constants).
+- **`prepare_mxl_data()` keeps back two kinds of columns that its
+  collinearity check drops.** The check still reads the columns' levels.
+  Without an outside option, a common origin cancels from every utility
+  difference, so a column comes back when the check run on the columns
+  centered on their sample means keeps it: two timestamps that differ by
+  seconds look collinear at their levels, not as deviations from their
+  means. Under a diagonal Cholesky factor, the columns of `random_var_cols`
+  it drops all come back when the units identify every random coefficient's
+  spread: with random coefficients on `w1`, `w2` and `w1 + w2`, the third's
+  spread is the covariance of the first two's effects, which the choices
+  reveal, and dropping it restricted that covariance to 0. Where the units
+  do not identify every spread the drop stands, with a message when it
+  restricts the model (`rc_correlation = TRUE` estimates the covariance). A
+  column kept back stays in its place in `X`, so that positional starts and
+  bounds follow `covariate_cols`, and goes after `W`'s other columns, so
+  that their random coefficients keep their dimensions of the Halton
+  sequence. `random_var_dropped$kept_back` records it, `rc_dist` given for
+  `random_var_cols` follows it, and bounds named by the Cholesky factor stop
+  where a column moved, as after a drop. The fits of these preparations change: their models now
+  have the columns' parameters.
 - **Robust and clustered variances no longer form the matrix of every decision
   maker's score** (42 GB for 2 million students with 2,620 parameters, held
   twice while it was weighted). The robust meat of `vcov(type = "robust")` and
