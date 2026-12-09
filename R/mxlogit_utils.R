@@ -561,10 +561,12 @@
 #'       \code{ASC_<level>}). Unlisted parameters default to \eqn{\pm\infty}.
 #'       This is the recommended form for typical use, e.g.
 #'       \code{lower = c(L_11 = -5, L_22 = -5)} to clip Cholesky diagonals.
-#'       \code{L_<i><j>} number the random coefficients the fit keeps, so
-#'       where the preparation drops a column of \code{random_var_cols}
-#'       (collinear, or varying within no choice situation) bounds named
-#'       by them are an error. So they are for a preparation saved by an
+#'       \code{L_<i><j>} number the random coefficients the fit keeps, in
+#'       \code{W}'s order, so where the preparation drops a column of
+#'       \code{random_var_cols} (collinear, or varying within no choice
+#'       situation), or moves one to the end of \code{W} (one its
+#'       collinearity check would have dropped, kept back), bounds named by
+#'       them are an error. So they are for a preparation saved by an
 #'       earlier version whose names show such a drop: \code{W} names some
 #'       of \code{random_var_cols}, in order, and \code{dropped_cols} the
 #'       rest, or \code{random_var_cols} repeats a name. An

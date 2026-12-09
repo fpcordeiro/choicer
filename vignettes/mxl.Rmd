@@ -375,7 +375,9 @@ random coefficient's mean, of its own once the constants are in: that mean effec
 the constants (a random coefficient on the trait keeps its spread, identified as above, as
 with `random_var_cols` and `rc_mean = FALSE`), and recovering it takes a second step, a
 projection of the estimated constants on the traits, with instruments where a trait is
-endogenous. Four practical questions follow; §5.6 to §5.9 of the
+endogenous. `run_mxlogit()` finds such a trait before the draws and pins its coefficient,
+or its random coefficient's mean, at 0 with a warning (`identification` in
+`?run_mxlogit`). Four practical questions follow; §5.6 to §5.9 of the
 [math companion](https://fpcordeiro.github.io/choicer/articles/mixed_logit_math.html) give
 the details, and [Which standard errors, and when](inference.html) the variance routes.
 
