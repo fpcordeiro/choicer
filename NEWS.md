@@ -794,8 +794,11 @@ designs of their own, described where they appear.
     optimizer's tolerance, and at a common estimate the standard errors agree
     to 1e-15 under every `se_method`. It pins a random coefficient's mean
     before a fixed coefficient, a fixed coefficient before a constant, and a
-    later column before an earlier one; a log-normal coefficient's mean
-    pinned so has its shift exp(mu) at 1. For a column with one value per
+    later column before an earlier one, but a parameter with a finite bound
+    that allows 0 first. The others must be unbounded to absorb the pin:
+    where `lower` and `upper` rule that out, the fit stops and says how to
+    pin one parameter by hand. A log-normal coefficient's mean pinned so has
+    its shift exp(mu) at 1. For a column with one value per
     alternative, the warning points to projecting the estimated constants on
     it (`vignette("mxl")`) and calls `use_asc = FALSE`, which identifies its
     coefficient by setting the constants to zero, a restriction to test.
@@ -810,10 +813,16 @@ designs of their own, described where they appear.
     leave a column out of `random_var_cols`, use a diagonal Cholesky factor,
     or pin an entry of the factor with `lower` and `upper`.
   - **With an outside option, a lone column of zeros stops the fit**: it
-    enters no utility.
-  - **A direction that moves a log-normal coefficient's spread passes, with
-    a message.** The log-normal's shape can identify what the two moments do
-    not; its standard errors say how well it does.
+    enters no utility, whatever its coefficient's distribution.
+  - **A direction that moves the covariance of a log-normal coefficient
+    passes, with a message**, when some unit's differences involve both
+    coefficients of the pair. The log-normal's shape can identify what the
+    two moments do not; its standard errors say how well it does. A
+    direction that moves only covariances no unit involves is a spread
+    dependence and stops, whatever the distributions.
+  - **At extreme scales the check is skipped, with a message.** Where a
+    column's scale is beyond about 1e+-150, the moments at the check's
+    generic point overflow, and the fit goes on unchecked.
 
   `identification = "stop"` makes a location dependence an error too, and
   `identification = "none"` skips the check. `identification_control =
@@ -834,7 +843,9 @@ designs of their own, described where they appear.
   where the joint summary took 39 s. When the spread is identified the walk
   stops early (in the package's tests it read a median of 0.8% of the units);
   when it is not, it reads every unit before the fit stops, about 0.3 s a
-  million units of one row and 25 s a million others.
+  million units of one row and 25 s a million others. Beyond the design, it
+  holds about one chunk's temporaries, which from 2^22 rows it collects as
+  it goes: 0.08 to 0.09 GB with 53 columns, at 5 to 20 million rows.
 - **Parameters pinned by `lower == upper` are known in the variance**, the
   identification check's and the caller's alike. A fit records them in
   `fit$pinned` and inverts the information of the free parameters only:

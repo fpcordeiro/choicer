@@ -156,6 +156,45 @@ test_that("rule (b) keeps back W's drops when every diagonal spread is identifie
   expect_identical(res$messages, "The following variables were dropped due to collinearity: w2\n")
 })
 
+test_that("a situation where W takes one value reveals no spread (rule (b), the check)", {
+  # Half the situations vary only w1 and half only w2; the first few take one
+  # value of both. With w3 = w1 + w2 under a diagonal factor, a situation
+  # reveals s1^2 + s3^2 or s2^2 + s3^2, never the three spreads apart, so
+  # rule (b) leaves the levels QR's drop of w3. Centering a situation of one
+  # value on its mean left rounding, which a unit's relative rank counted as
+  # variation of every column.
+  sim <- function(n_const, seed, N = 600L, J = 6L) {
+    set.seed(seed)
+    d <- data.frame(id = rep(seq_len(N), each = J), alt = rep(seq_len(J), N))
+    kind <- rep(1:2, length.out = N)[d$id]
+    kind[d$id <= n_const] <- 3L
+    d$x <- stats::rnorm(nrow(d))
+    d$w1 <- ifelse(kind == 1L, stats::rnorm(nrow(d)), stats::rnorm(N)[d$id])
+    d$w2 <- ifelse(kind == 2L, stats::rnorm(nrow(d)), stats::rnorm(N)[d$id])
+    d$w3 <- d$w1 + d$w2
+    d$choice <- as.integer(d$alt == rep(sample(J, N, TRUE), each = J))
+    d
+  }
+  for (seed in 1:3) {
+    d <- sim(5L, seed)
+    res <- id_collect(prepare_mxl_data(d, "id", "alt", "choice", "x", c("w1", "w2", "w3")))
+    expect_identical(colnames(res$value$W), c("w1", "w2"))
+    expect_identical(res$value$random_var_dropped, list(within = integer(), collinear = 3L))
+    expect_false(any(grepl("restricts the model", res$messages)))
+  }
+  # with w3 in W (an input_data built by hand), the check finds the spread
+  # that no situation reveals, and the fit stops
+  p <- res$value
+  expect_identical(unname(p$W[, "w1"]), d$w1)
+  p$W <- cbind(p$W, w3 = d$w3)
+  expect_error(id_fit(p), "The random coefficients' covariance is not identified", fixed = TRUE)
+  # under a full factor, the correlation of w1's and w2's coefficients stays
+  # unrevealed with situations of one value
+  p <- prepare_mxl_data(sim(20L, 101L, N = 1200L), "id", "alt", "choice", "x", c("w1", "w2"),
+                        rc_correlation = TRUE)
+  expect_error(id_fit(p), "no choice situation reveals Sigma_21 (", fixed = TRUE)
+})
+
 test_that("a kept-back random coefficient goes after W's others; rc_dist follows it", {
   set.seed(32L)
   N <- 300L
@@ -225,6 +264,34 @@ test_that("a user's pin of the dependence's other parameter needs no other", {
   expect_true(is.finite(res$value$se[["xa"]]))
 })
 
+test_that("the bounds decide which parameter of a location dependence is pinned, or stop the fit", {
+  # Only the sum of x's and xa's coefficients is identified. With
+  # upper = c(x = 0) the check pins x, which xa absorbs: the fit reaches the
+  # maximum of the model without the pin. A pin of xa would hold the sum
+  # below 0.
+  d <- id_b1()
+  p <- id_collect(prepare_mxl_data(d, "id", "alt", "choice", c("x", "xa"), "w"))$value
+  f_none <- id_fit(p, upper = c(x = 0), identification = "none", polish = "newton")
+  res <- id_collect(id_fit(p, upper = c(x = 0), polish = "newton"))
+  expect_identical(res$value$identification$pinned, c(x = 1L))
+  expect_match(conditionMessage(id_warnings(res)[[1L]]), "x is not identified, so it is pinned at 0",
+               fixed = TRUE)
+  expect_equal(res$value$loglik, f_none$loglik, tolerance = 1e-8)
+  expect_equal(sum(coef(res$value)[c("x", "xa")]), sum(coef(f_none)[c("x", "xa")]),
+               tolerance = 1e-4)
+  # a bound on the parameter that would absorb the pin: no pin at 0 is
+  # neutral, so the fit stops, saying how to pin one by hand
+  expect_error(id_fit(p, lower = c(xa = 1)),
+               "A pin of x at 0 could move the fit's maximum: xa is bounded, so it cannot absorb the pin. Pin one of x, xa yourself",
+               fixed = TRUE)
+  expect_error(id_fit(p, lower = c(xa = 1)), class = "choicer_unidentified_specification")
+  # a user's own pin of one of them is the normalization
+  res <- id_collect(id_fit(p, lower = c(xa = 1), upper = c(xa = 1),
+                           control = list(maxeval = 200L)))
+  expect_length(id_warnings(res), 0L)
+  expect_identical(res$value$pinned, c(xa = 2L))
+})
+
 test_that("a column with one value per alternative is pinned, the constants absorbing it", {
   d <- id_panel(21L)
   p <- prepare_mxl_data(d, "id", "alt", "choice", c("x", "q"), "w", person_col = "person")
@@ -240,6 +307,37 @@ test_that("a column with one value per alternative is pinned, the constants abso
   p <- prepare_mxl_data(d, "id", "alt", "choice", c("x", "w"), "w", person_col = "person")
   res <- id_collect(id_fit(p, rc_mean = TRUE, control = list(maxeval = 200L)))
   expect_identical(res$value$pinned, c(Mu_w = 3L))
+})
+
+test_that("the one-value test reads its columns by chunks", {
+  set.seed(5L)
+  n_alt <- 7L
+  alt <- sample(n_alt, 500L, TRUE)
+  alt[1:60] <- 1L
+  q <- stats::rnorm(n_alt)
+  mat <- cbind(a = q[alt], b = q[alt] + (seq_along(alt) == 400L), c = stats::rnorm(500L))
+  for (rows in c(7L, 64L, 1000L)) {
+    expect_identical(.one_value_per_alt(mat, 1:3, alt, n_alt, rows = rows), c(TRUE, FALSE, FALSE))
+    expect_identical(.one_value_per_alt(mat, c(3L, 1L), alt, n_alt, rows = rows), c(FALSE, TRUE))
+  }
+  expect_identical(.one_value_per_alt(mat, integer(), alt, n_alt), logical())
+})
+
+test_that("the chunk loops' paced collection runs from its row threshold", {
+  # below `from`, no collection; from it, a minor collection once the work
+  # since the last took 20 times the fastest one (1 ms before the first); the
+  # loops reach it from 2^22 rows
+  expect_null(.gc_pacer(10, from = 100)())
+  collect <- .gc_pacer(10, from = 0)
+  work <- function(s) {
+    t0 <- proc.time()[[3L]]
+    while (proc.time()[[3L]] - t0 < s) NULL
+  }
+  expect_true(is.na(environment(collect)$fixed))
+  work(0.03)
+  expect_null(collect())
+  expect_true(environment(collect)$fixed >= 0)
+  expect_null(collect())
 })
 
 test_that("groups of alternatives that share no situation get one constant pinned", {
@@ -363,6 +461,31 @@ test_that("what a log-normal coefficient's shape determines passes with a messag
   expect_null(res$value$pinned)
 })
 
+test_that("a covariance that no unit involves stops, whatever the distributions", {
+  # A cross-section: w1 varies within odd situations only, w2 within even
+  # ones, w3 within all. No situation involves w1's and w2's coefficients
+  # together, so the likelihood is flat in their covariance, also when w3's
+  # coefficient is log-normal and the Cholesky factor's rows couple them
+  # through it.
+  set.seed(101L)
+  N <- 1200L
+  J <- 3L
+  d <- data.frame(id = rep(seq_len(N), each = J), alt = rep(seq_len(J), N))
+  kind <- rep(1:2, length.out = N)[d$id]
+  d$x <- stats::rnorm(nrow(d))
+  d$w1 <- ifelse(kind == 1L, stats::rnorm(nrow(d)), stats::rnorm(N)[d$id])
+  d$w2 <- ifelse(kind == 2L, stats::rnorm(nrow(d)), stats::rnorm(N)[d$id])
+  d$w3 <- stats::runif(nrow(d), 0.5, 1.5)
+  d$choice <- as.integer(d$alt == rep(sample(J, N, TRUE), each = J))
+  p <- prepare_mxl_data(d, "id", "alt", "choice", "x", c("w1", "w2", "w3"), rc_correlation = TRUE)
+  for (rd in list(c(0L, 0L, 0L), c(0L, 0L, 1L))) {
+    expect_error(id_fit(p, rc_dist = rd), "no choice situation reveals Sigma_21 (", fixed = TRUE)
+  }
+  p <- prepare_mxl_data(d, "id", "alt", "choice", "x", c("w3", "w1", "w2"), rc_correlation = TRUE)
+  expect_error(id_fit(p, rc_dist = c(1L, 0L, 0L)), "no choice situation reveals Sigma_32 (",
+               fixed = TRUE)
+})
+
 test_that("a lone column of zeros stops with an outside option, and is pinned without one", {
   d <- id_panel(21L, P = 100L, T = 3L, J = 4L)
   d$z <- 0
@@ -376,6 +499,9 @@ test_that("a lone column of zeros stops with an outside option, and is pinned wi
   p <- id_collect(prepare_mxl_data(o, "id", "alt", "choice", "x", "z", person_col = "person",
                                    include_outside_option = TRUE))$value
   expect_error(id_fit(p), "so L_11 is not identified", fixed = TRUE)
+  # whatever the coefficient's distribution
+  expect_error(id_fit(p, rc_dist = 1L), "z is zero in every row: it enters no utility, so L_11",
+               fixed = TRUE)
   # an input_data built by hand: a column that varies within no situation,
   # without an outside option, cancels from every difference
   p <- prepare_mxl_data(d, "id", "alt", "choice", "x", "w", person_col = "person")
@@ -406,6 +532,20 @@ test_that("the check leaves the random-number stream alone and validates its con
     expect_error(.identification_control(list(max_asc = bad)), "whole number >= 0")
   }
   expect_error(id_fit(p, identification = "maybe"), "should be one of")
+})
+
+test_that("the check is skipped, with a message, where a column's scale overflows its moments", {
+  on.exit(set_omp_threads(2L), add = TRUE)
+  set_omp_threads(1L)  # (identical results at one thread)
+  d <- id_b1()
+  p <- id_collect(prepare_mxl_data(d, "id", "alt", "choice", "x", "w"))$value
+  p$W <- p$W * 1e-160
+  res <- id_collect(id_fit(p, control = list(maxeval = 20L), loud = TRUE))
+  expect_true(any(grepl("The identification check is skipped: at the scale of w its moments overflow.",
+                        res$messages, fixed = TRUE)))
+  f_none <- suppressWarnings(id_fit(p, control = list(maxeval = 20L), identification = "none"))
+  expect_identical(coef(res$value), coef(f_none))
+  expect_null(res$value$identification)
 })
 
 test_that("the walk stops once the units read identify what the pooled design allows", {

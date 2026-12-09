@@ -8,7 +8,11 @@
 # option, whose utility is zero, the inside alternatives' levels are those
 # differences. Every design summary here is formed by row chunks cut at
 # situation boundaries, with the columns scaled by powers of two so that
-# |x| <= 1 (exact, and centering cannot overflow), and no per-row index.
+# |x| <= 1 (exact, and differencing cannot overflow), and no per-row index.
+# Within a situation, each row is taken less the situation's first row: that
+# spans what centering spans, and a column that takes one value in the
+# situation gives exact zeros there, where centering leaves rounding that a
+# unit's relative rank would count as variation.
 
 #' Powers of two at or above magnitudes
 #'
@@ -31,6 +35,43 @@
 #' @noRd
 .chunk_rows <- function(p) max(p, floor(2^20 / max(p, 1)))
 
+#' Paced minor collections for a loop over row chunks
+#'
+#' A chunk's temporaries (about ten chunk-sized matrices) are garbage once it
+#' is done, and R frees them only when its collection trigger fires, whose
+#' slack grows with the heap: at 2e7 rows of 50 alternatives the check's
+#' garbage raised the fit's peak by 0.4 GB. From `from` rows on, the returned
+#' function, called after each chunk, makes a minor collection when the work
+#' since the last one took `ratio` times the fastest one so far (1 ms before
+#' the first). A loop drops its references to the chunk's matrices before
+#' calling it: a matrix a collection finds referenced survives it into an
+#' older generation, which minor collections do not reach, so the garbage
+#' would grow again by a chunk or two each time. A collection's fixed cost (it
+#' sweeps R's string cache: 1 ms in a session of few strings, 0.35 s with
+#' 10^7 distinct strings resident) is then about 1/`ratio` of the loop's time
+#' at most, beyond the first; the freeing it also does is paid whenever the
+#' garbage is collected. (`.column_scales()` collects after every column
+#' instead: a one-shot loop of few columns.)
+#' @param rows The design's rows.
+#' @param from Rows from which to collect.
+#' @param ratio The least ratio of work to a collection's fixed cost.
+#' @returns A function of no arguments.
+#' @noRd
+.gc_pacer <- function(rows, from = 2^22, ratio = 20) {
+  if (rows < from) return(function() invisible(NULL))
+  t_last <- proc.time()[[3L]]
+  fixed <- NA_real_
+  function() {
+    t <- proc.time()[[3L]]
+    if (t - t_last >= ratio * (if (is.na(fixed)) 1e-3 else fixed)) {
+      gc(verbose = FALSE, full = FALSE)
+      t_last <<- proc.time()[[3L]]
+      fixed <<- min(fixed, t_last - t, na.rm = TRUE)
+    }
+    invisible(NULL)
+  }
+}
+
 #' The largest magnitude of each column, by row chunks
 #'
 #' @param mat A numeric matrix.
@@ -42,8 +83,10 @@
   out <- numeric(p)
   if (!n || !p) return(out)
   rows <- .chunk_rows(p)
+  collect <- .gc_pacer(n)
   for (s in seq(1, n, by = rows)) {
     out <- pmax(out, apply(abs(mat[s:min(n, s + rows - 1), , drop = FALSE]), 2L, max))
+    collect()
   }
   out
 }
@@ -76,6 +119,7 @@
     R <- NULL
     n_a <- 0
     m_a <- numeric(p)
+    collect <- .gc_pacer(n)
     for (r0 in seq(1, n, by = rows)) {
       z <- mat[r0:min(n, r0 + rows - 1), , drop = FALSE]
       n_b <- nrow(z)
@@ -87,6 +131,8 @@
       R <- qr.R(qz)[, order(qz$pivot), drop = FALSE]
       m_a <- (n_a * m_a + n_b * m_b) / (n_a + n_b)
       n_a <- n_a + n_b
+      rm(z, qz)
+      collect()
     }
     qr(R, tol = tol)
   }
@@ -158,12 +204,14 @@
 #' The R factor of the columns `[X A W]` (`A` the indicators of the
 #' alternatives in `asc_codes`, one column each, never formed beyond a chunk),
 #' each scaled by a power of two at or above its largest magnitude, then
-#' centered on its choice situation's mean (not with an outside option, where
-#' the inside rows' levels are the utility differences). Chunks are cut at
-#' situation boundaries. A chunk that raises a column's scale rescales the
-#' running R's column by the ratio, a power of two (exact). The R factor
-#' carries the Gram matrix of the scaled, centered columns; their norms are
-#' its columns' (`cn`), and divided by them the columns have unit norm.
+#' taken less its choice situation's first row (not with an outside option,
+#' where the inside rows' levels are the utility differences): the rows span
+#' the centered rows' space, and a column that takes one value in a situation
+#' is exactly zero there. Chunks are cut at situation boundaries. A chunk that
+#' raises a column's scale rescales the running R's column by the ratio, a
+#' power of two (exact). The R factor carries the Gram matrix of the scaled,
+#' differenced columns; their norms are its columns' (`cn`), and divided by
+#' them the columns have unit norm.
 #'
 #' @param X,W The design matrices (`W` may have no columns).
 #' @param alt_idx,M The preparation's alternative codes and situation sizes.
@@ -172,7 +220,7 @@
 #' @param n_alt The number of inside alternatives (codes 1 to `n_alt`).
 #' @param rows Target rows per chunk.
 #' @returns List: `R` (the R factor with unit-norm columns), `s1` (each
-#'   column's power of two), `cn` (its norm after scaling and centering, 1
+#'   column's power of two), `cn` (its norm after scaling and differencing, 1
 #'   where 0), `zero` (`TRUE` where that norm is 0), `allzero` (`TRUE` for a
 #'   column of zeros), `scale` (`s1 * cn`: a
 #'   natural coefficient times it is the unit-norm column's coefficient) and
@@ -193,6 +241,7 @@
   s <- numeric(p)
   R <- NULL
   r_end <- 0
+  collect <- .gc_pacer(nrow(X))
   for (g0 in seq(1, N, by = per)) {
     if (!N) break
     g1 <- min(N, g0 + per - 1)
@@ -214,12 +263,11 @@
     d <- s
     d[d == 0] <- 1
     Z <- Z / rep(d, each = nr)
-    if (!outside) {
-      g <- rep.int(seq_along(Mc), Mc)
-      Z <- Z - (rowsum(Z, g, reorder = FALSE) / Mc)[g, , drop = FALSE]
-    }
+    if (!outside) Z <- Z - Z[rep.int(cumsum(Mc) - Mc + 1L, Mc), , drop = FALSE]
     q <- qr(rbind(R, Z), LAPACK = TRUE)
     R <- qr.R(q)[, order(q$pivot), drop = FALSE]
+    rm(Z, q)
+    collect()
   }
   if (is.null(R)) R <- matrix(0, 0L, p)
   allzero <- s == 0
@@ -280,14 +328,18 @@
 #'
 #' A unit's likelihood depends on the random coefficients' covariance only
 #' through a' Cov(c) b for a and b in the row space of its own within design
-#' of `W` (the scaled, centered and normalized rows of `.mxl_within_summary()`;
-#' with a panel, all of a decision maker's situations). The revealed space is
-#' the span over units of those forms, sym(a b'): units are walked in order,
-#' by chunks cut at unit boundaries, and each one's forms (from an SVD of its
-#' rows, rank at `tol`) that the running basis does not already span (by more
-#' than 1e-9, after two projections) are appended to it. A unit whose design
-#' is one row up to sign (one row with an outside option, one situation of
-#' two rows without one) has the one form q q', q its row normalized: runs of
+#' of `W` (the scaled, differenced and normalized rows of
+#' `.mxl_within_summary()`; with a panel, all of a decision maker's
+#' situations). The revealed space is the span over units of those forms,
+#' sym(a b'): units are walked in order, by chunks cut at unit boundaries, and
+#' each one's forms (from an SVD of its rows, rank at `tol` of its largest
+#' singular value) that the running basis does not already span (by more
+#' than 1e-9, after two projections) are appended to it. The differencing
+#' makes a unit whose columns each take one value in each of its situations
+#' exactly zero, so that its rank is 0, not the rank of its rounding. A unit
+#' whose design is one row (one row with an outside option, one situation of
+#' two rows without one, its second row less its first) has the one form
+#' q q', q that row normalized: runs of
 #' such units are tested together, with the same projections and threshold,
 #' and the first that adds a form is added as the others are. The walk stops
 #' at `target` forms (r(r + 1)/2 for W's within rank r: no unit can add
@@ -335,6 +387,7 @@
   s_end <- 0L
   stop_walk <- target == 0
   u0 <- 1L
+  collect <- .gc_pacer(nrow(W))
   while (!stop_walk && u0 <= n_units) {
     u1 <- min(n_units, u0 + per - 1L)
     if (is.null(Ti)) {
@@ -353,10 +406,7 @@
     Wc <- W[(r_end + 1):(r_end + nr), , drop = FALSE]
     r_end <- r_end + nr
     Wc <- Wc / rep(s1d, each = nr)
-    if (!outside) {
-      g <- rep.int(seq_along(Mc), Mc)
-      Wc <- Wc - (rowsum(Wc, g, reorder = FALSE) / Mc)[g, , drop = FALSE]
-    }
+    if (!outside) Wc <- Wc - Wc[rep.int(cumsum(Mc) - Mc + 1L, Mc), , drop = FALSE]
     Wc <- Wc / rep(cn, each = nr)
     unit_rows <- if (is.null(per_unit)) Mc else
       as.vector(rowsum(Mc, rep.int(seq_along(per_unit), per_unit), reorder = FALSE))
@@ -383,7 +433,9 @@
       j <- i
       while (j < n_c && j - i + 1L < block && single[j + 1L]) j <- j + 1L
       used <- u0 - 1L + j
-      X1 <- Wc[starts[i:j], , drop = FALSE]
+      # each unit's one row: its last (the first is zero without an outside
+      # option, and the only one with)
+      X1 <- Wc[ends[i:j], , drop = FALSE]
       nrm <- sqrt(rowSums(X1^2))
       live <- which(nrm > 0)
       if (length(live)) {
@@ -411,6 +463,8 @@
       i <- j + 1L
     }
     u0 <- u1 + 1L
+    Wc <- X1 <- Fraw <- Fp <- NULL
+    collect()
   }
   attr(Bf, "units_read") <- used
   attr(Bf, "units") <- n_units
@@ -611,38 +665,67 @@
        idx = list(beta = param_map$beta, mu = param_map$mu, L = param_map$sigma,
                   asc = param_map$asc),
        pinned = pinned, pin = ifelse(pinned, lower, NA_real_),
+       lower = lower, upper = upper,
        outside = isTRUE(d$include_outside_option))
+}
+
+#' The order in which to pick pivots, given the bounds
+#'
+#' `.mxl_pivot_priority()`'s order, with the parameters whose bounds are
+#' finite and contain 0 first and those whose bounds exclude 0 last: pinning
+#' a flat direction's pivot at 0 leaves the maximum unchanged only when 0 is
+#' within its bounds and the direction's other parameters are unbounded
+#' (`.mxl_ident_respond()` checks that), so a bounded parameter is the one to
+#' pin. Unbounded parameters (the default) keep their order.
+#' @param cand Candidate positions, in `.mxl_pivot_priority()`'s order.
+#' @param sp The specification.
+#' @returns `cand`, reordered.
+#' @noRd
+.mxl_bounds_order <- function(cand, sp) {
+  has0 <- sp$lower[cand] <= 0 & sp$upper[cand] >= 0
+  unb <- !is.finite(sp$lower[cand]) & !is.finite(sp$upper[cand])
+  c(cand[has0 & !unb], cand[has0 & unb], cand[!has0])
 }
 
 #' Whether each column takes one value per alternative
 #'
-#' One pass, by row chunks: the value of each alternative's first row, then
-#' whether any row differs from its alternative's. Such a column is, within
-#' every choice situation (and in level, with an outside option), a
-#' combination of the alternatives' indicators: the constants absorb it.
+#' One pass, by row chunks: each chunk records the value of an alternative
+#' it meets first, then tests its rows against their alternatives' values.
+#' Such a column is, within every choice situation (and in level, with an
+#' outside option), a combination of the alternatives' indicators: the
+#' constants absorb it. Only a chunk's rows of the columns are copied.
 #'
 #' @param mat A design matrix.
+#' @param cols The columns to test.
 #' @param alt_idx The rows' alternative codes (1 to `n_alt`).
 #' @param n_alt The number of inside alternatives.
-#' @returns Logical, one per column.
+#' @param rows Rows per chunk (NULL: `.chunk_rows()`).
+#' @returns Logical, one per column of `cols`.
 #' @noRd
-.one_value_per_alt <- function(mat, alt_idx, n_alt) {
-  p <- ncol(mat)
+.one_value_per_alt <- function(mat, cols, alt_idx, n_alt, rows = NULL) {
+  p <- length(cols)
   n <- nrow(mat)
   if (!p || !n) return(logical(p))
-  first <- match(seq_len(n_alt), alt_idx)
-  ok <- !is.na(first)
   q <- matrix(NA_real_, n_alt, p)
-  q[ok, ] <- mat[first[ok], , drop = FALSE]
+  seen <- logical(n_alt)
   one <- rep(TRUE, p)
-  rows <- .chunk_rows(p)
+  if (is.null(rows)) rows <- .chunk_rows(p)
+  collect <- .gc_pacer(n)
   for (s in seq(1, n, by = rows)) {
     r <- s:min(n, s + rows - 1)
-    diff <- mat[r, , drop = FALSE] != q[alt_idx[r], , drop = FALSE]
-    one <- one & !apply(diff, 2L, any)
+    a <- alt_idx[r]
+    m <- mat[r, cols, drop = FALSE]
+    new <- which(!seen[a] & !duplicated(a))
+    if (length(new)) {
+      q[a[new], ] <- m[new, , drop = FALSE]
+      seen[a[new]] <- TRUE
+    }
+    one <- one & colSums(m != q[a, , drop = FALSE]) == 0
     if (!any(one)) break
+    rm(m)
+    collect()
   }
-  one
+  unname(one)
 }
 
 #' Whether a mixed logit's free parameters have a flat direction
@@ -655,12 +738,17 @@
 #' (`.mxl_flat_directions()`). The walk over the units
 #' (`.mxl_unit_forms()`) stops once that rank reaches the rank that the
 #' forms of the pooled within row space would give, which no later unit can
-#' exceed, so an identified model reads only the units that identify it. For normal coefficients the two moments are
-#' each unit's law, so a flat direction is exact flatness of the likelihood.
-#' A direction that moves a log-normal coefficient's Cholesky row is
-#' undetermined instead: its law is not its two moments, and its shape can
-#' identify what they do not (the mean of the shifted log-normal is a pure
-#' location shift). Above `max_asc` constants, the constants are left out of
+#' exceed, so an identified model reads only the units that identify it. For
+#' normal coefficients the two moments are each unit's law, so a flat
+#' direction is exact flatness of the likelihood. A direction whose change of
+#' Sigma has an entry on a pair of coefficients, one of them log-normal, that
+#' some unit involves together is undetermined instead: that law is not its
+#' two moments, and its shape can identify what they do not (the mean of the
+#' shifted log-normal is a pure location shift). The pivots are picked in
+#' `.mxl_pivot_priority()`'s order, a bounded parameter first
+#' (`.mxl_bounds_order()`). Where a column's scale makes the moments at the
+#' generic point overflow (beyond about 1e+-150), the check is skipped.
+#' Above `max_asc` constants, the constants are left out of
 #' the joint summary, and two structural tests stand in for them: the groups
 #' of alternatives that share choice situations, directly or through others
 #' (`blp_check_targets()`'s components), and the columns that take one value
@@ -673,12 +761,15 @@
 #' @param max_asc The most constants in the joint summary.
 #' @param tol Relative tolerance on the design's singular values.
 #' @returns List: `directions` (each with `pivot`, `support`, `block`
-#'   (`"location"`, `"spread"` or `"location + spread"`), `shape` (moves a
-#'   log-normal coefficient's Cholesky row), `zero` (a lone column of zeros,
-#'   with an outside option) and, for a spread direction, `dsigma`), `sp`,
-#'   `scaleW`, `wcols_drop`
-#'   (W's columns that depend on others within situations) and `structural`
-#'   (directions from the tests above the cap).
+#'   (`"location"`, `"spread"` or `"location + spread"`), `shape` (rests on
+#'   a log-normal coefficient's shape, as above), `zero` (a lone column of
+#'   zeros, with an outside option) and, for a direction that moves the
+#'   Cholesky factor, `dsigma`, Sigma's change in the units of
+#'   `sigma_scale`), `sp`, `sigma_scale` (Sigma's rows' units: a natural
+#'   change is `dsigma / tcrossprod(sigma_scale)`), `wcols_drop` (W's columns
+#'   that depend on others within situations) and `structural` (directions
+#'   from the tests above the cap); or, where the check is skipped, `skipped`
+#'   (`TRUE`) and `extreme` (the columns whose scale is beyond 1e+-150).
 #' @noRd
 .mxl_identification <- function(d, rc_dist, rc_mean, use_asc, lower, upper,
                                  param_names, param_map, max_asc = 64L,
@@ -719,6 +810,15 @@
     dloc[, c] <- (mp$loc - mm$loc) / (2 * h) * gp$step[k]
     dspread[, c] <- (mp$spread - mm$spread) / (2 * h) * gp$step[k]
   }
+  # Beyond about 1e+-150, a column's scale makes the moments at the generic
+  # point overflow: the check is skipped, with a message naming the columns
+  # (.mxl_ident_respond())
+  if (!all(is.finite(c(summ$scale, gp$theta, gp$step, dloc, dspread)))) {
+    lsc <- abs(log10(summ$scale))
+    zname <- c(sp$x_names, if (joint_asc) param_names[sp$idx$asc], sp$w_names)
+    return(list(directions = list(), structural = list(), sp = sp,
+                skipped = TRUE, extreme = zname[!is.finite(lsc) | lsc > 150]))
+  }
   jacobian <- function(B) {
     Jac <- rbind(crossprod(BZ, dloc), crossprod(B, dspread))
     cn <- sqrt(colSums(Jac^2))
@@ -753,14 +853,27 @@
       matrix(0, length(free), 0L)
     }
   }
-  pri <- match(intersect(.mxl_pivot_priority(param_map), free), free)
+  pri <- match(.mxl_bounds_order(intersect(.mxl_pivot_priority(param_map), free), sp),
+               free)
   dirs <- .mxl_flat_directions(null, pri)
-  # the Cholesky entries in a log-normal coefficient's row
-  shape_par <- logical(length(param_names))
-  if (any(sp$rc_dist == 1L)) {
-    row_of <- if (sp$rcc) rep(seq_len(sp$K_w), seq_len(sp$K_w)) else seq_len(sp$K_w)
-    shape_par[sp$idx$L[sp$rc_dist[row_of] == 1L]] <- TRUE
+  # A direction rests on a log-normal coefficient's shape only when Sigma's
+  # change along it has an entry on a pair of coefficients, one of them
+  # log-normal, that some unit's utility differences involve together (the
+  # revealed forms' entries; with the pooled forms' too where the walk
+  # stopped before the last unit, so that no such pair is missed). Elsewhere
+  # the likelihood is flat whatever the law. Sigma's change is in comparable
+  # units: a normal coefficient's rows in its unit-norm column's, a
+  # log-normal one's unitless, as at the generic point.
+  logn <- sp$rc_dist == 1L
+  sig_scale <- ifelse(logn, 1, g$scaleW)
+  lpair <- outer(logn, logn, "|")
+  BT <- if (isTRUE(attr(BF, "units_read") < attr(BF, "units"))) {
+    cbind(BF, .mxl_forms_ceiling(Qw))
+  } else {
+    BF
   }
+  together <- matrix(rowSums(BT^2) > 1e-20, sp$K_w, sp$K_w)
+  rm(BT)
   # a parameter's design column (NA for the Cholesky factor's off-diagonal),
   # and the columns' names
   zname <- c(sp$x_names, if (joint_asc) param_names[sp$idx$asc], sp$w_names)
@@ -776,13 +889,13 @@
     dr$pivot <- free[dr$pivot]
     dr$support <- pos
     dr$block <- if (all(in_L)) "spread" else if (any(in_L)) "location + spread" else "location"
-    dr$shape <- any(shape_par[pos])
+    dr$shape <- FALSE
     # a lone column of zeros, with an outside option (without one, such a
     # column is constant within situations, and a location dependence)
     dr$zero <- sp$outside && length(pos) == 1L && !is.na(zcol[pos]) &&
       summ$allzero[zcol[pos]]
     if (dr$zero) dr$column <- zname[zcol[pos]]
-    if (dr$block != "location" && !dr$shape) {
+    if (any(in_L)) {
       # the direction in the parameters' own units: Jn's column c is the
       # derivative along step_k, over cn_c
       v <- numeric(length(param_names))
@@ -790,8 +903,12 @@
       h <- 1e-6
       Sp <- tcrossprod(.mxl_chol((gp$theta + h * v)[sp$idx$L], sp$K_w, sp$rcc))
       Sm <- tcrossprod(.mxl_chol((gp$theta - h * v)[sp$idx$L], sp$K_w, sp$rcc))
-      # Sigma's change along it, in the unit-norm columns' units
-      dr$dsigma <- (Sp - Sm) / (2 * h) * tcrossprod(g$scaleW)
+      # Sigma's change along it, in comparable units
+      ds <- (Sp - Sm) / (2 * h) * tcrossprod(sig_scale)
+      if (all(is.finite(ds))) {
+        dr$dsigma <- ds
+        dr$shape <- any(abs(ds) > 1e-6 * max(abs(ds)) & lpair & together)
+      }
     }
     dr$v <- NULL
     dr
@@ -812,7 +929,7 @@
       which(!sp$pinned), c(unlist(lapply(dirs, `[[`, "pivot")), sp$idx$asc)))
   }
   list(directions = dirs, structural = structural, sp = sp,
-       scaleW = g$scaleW, wcols_drop = wcols_drop,
+       sigma_scale = sig_scale, wcols_drop = wcols_drop,
        units_read = attr(BF, "units_read"), units = attr(BF, "units"))
 }
 
@@ -844,7 +961,10 @@
       alts <- alts[!is.na(par)]
       par <- par[!is.na(par)]
       if (!length(par) || any(sp$pinned[par])) next
-      out[[length(out) + 1L]] <- list(pivot = par[which.max(alts)], support = par,
+      # the latest alternative's constant, a bounded one first
+      # (.mxl_bounds_order())
+      piv <- .mxl_bounds_order(par[order(alts, decreasing = TRUE)], sp)[1L]
+      out[[length(out) + 1L]] <- list(pivot = piv, support = par,
                                       block = "location", shape = FALSE,
                                       zero = FALSE, kind = "markets")
     }
@@ -852,12 +972,8 @@
   if (!any(sp$pinned[sp$idx$asc])) {
     cand_x <- intersect(sp$idx$beta, free_cols)
     cand_w <- if (sp$rc_mean) intersect(sp$idx$mu, free_cols) else integer()
-    one_x <- if (length(cand_x)) {
-      .one_value_per_alt(d$X[, match(cand_x, sp$idx$beta), drop = FALSE], d$alt_idx, n_alt)
-    } else logical()
-    one_w <- if (length(cand_w)) {
-      .one_value_per_alt(d$W[, match(cand_w, sp$idx$mu), drop = FALSE], d$alt_idx, n_alt)
-    } else logical()
+    one_x <- .one_value_per_alt(d$X, match(cand_x, sp$idx$beta), d$alt_idx, n_alt)
+    one_w <- .one_value_per_alt(d$W, match(cand_w, sp$idx$mu), d$alt_idx, n_alt)
     for (k in c(cand_w[one_w], cand_x[one_x])) {
       out[[length(out) + 1L]] <- list(pivot = k, support = c(k, sp$idx$asc),
                                       block = "location", shape = FALSE,
@@ -882,21 +998,26 @@
 #' is 1. The likelihood is flat along it, and as a combination of Sigma's
 #' entries no unit reveals it: a revealed combination r has r . d = 0 along
 #' every flat direction d, and this one has d . d > 0. Entries below 1e-6 of
-#' the largest are left out, judged in the unit-norm columns' units, where
-#' rounding is even across columns.
-#' @param dsigma The direction's change of the unit-norm columns' covariance.
-#' @param scaleW The columns' scales s (a unit-norm column is the column / s).
+#' the largest are left out, judged in comparable units (`dsigma`'s), where
+#' rounding is even across columns. The ratios are taken in logs, so that no
+#' product of scales overflows.
+#' @param dsigma The direction's change of Sigma, in comparable units.
+#' @param sigma_scale Sigma's rows' units s: the natural change is
+#'   `dsigma_ij / (s_i s_j)` (`.mxl_identification()`'s `sigma_scale`).
 #' @noRd
-.ident_sigma_text <- function(dsigma, scaleW) {
+.ident_sigma_text <- function(dsigma, sigma_scale) {
   K <- nrow(dsigma)
   i <- rep(seq_len(K), seq_len(K))
   j <- sequence(seq_len(K))
   du <- dsigma[cbind(i, j)]
   keep <- abs(du) > 1e-6 * max(abs(du))
   if (!any(keep)) return("a covariance")
-  cf <- (du / (scaleW[i] * scaleW[j]))[keep]
-  cf <- cf / max(abs(cf))
-  lab <- sprintf("Sigma_%d%d", i[keep], j[keep])
+  i <- i[keep]
+  j <- j[keep]
+  du <- du[keep]
+  lc <- log(abs(du)) - log(sigma_scale[i]) - log(sigma_scale[j])
+  cf <- sign(du) * exp(lc - max(lc))
+  lab <- sprintf("Sigma_%d%d", i, j)
   if (cf[1L] < 0) cf <- -cf
   mag <- ifelse(abs(abs(cf) - 1) < 1e-3, "",
                 paste0(formatC(abs(cf), digits = 2L, format = "g"), " "))
@@ -909,10 +1030,15 @@
 #'
 #' A location dependence: `"warn"` pins its pivot at 0 (aliased, as `lm()`
 #' reports a collinear column) with one warning for all of them, `"stop"`
-#' stops. A spread dependence, or a lone column of zeros, stops under both:
-#' no normalization of a spread is neutral. A direction that moves a
-#' log-normal coefficient's Cholesky row passes, with a message. All warnings
-#' and errors have class `choicer_unidentified_specification`.
+#' stops. The pin leaves the maximum unchanged only when 0 is within the
+#' pivot's bounds and the direction's other parameters, which absorb it, are
+#' unbounded; where the bounds rule that out, the fit stops, saying how to
+#' pin one parameter by hand. A lone column of zeros stops, whatever its
+#' distribution; so does a spread dependence: no normalization of a spread
+#' is neutral. A direction that rests on a log-normal coefficient's shape
+#' passes, with a message. Where the check was skipped (extreme scales), a
+#' message says so. All warnings and errors have class
+#' `choicer_unidentified_specification`.
 #'
 #' @param chk `.mxl_identification()`'s list.
 #' @param action `"warn"` or `"stop"`.
@@ -922,17 +1048,44 @@
 #'   fit's `identification` record).
 #' @noRd
 .mxl_ident_respond <- function(chk, action, concentrate, units) {
+  if (isTRUE(chk$skipped)) {
+    ext <- chk$extreme
+    message("The identification check is skipped: at ",
+            if (length(ext)) paste0("the scale of ", .ident_names(ext)) else "this design's scales",
+            " its moments overflow. Rescale ",
+            if (length(ext) > 1L) "those columns" else if (length(ext)) "it" else "the columns",
+            " (to magnitudes between about 1e-150 and 1e150) to have the model checked.")
+    return(list(pins = integer(), record = NULL))
+  }
   sp <- chk$sp
   nm <- sp$names
   dirs <- c(chk$directions, chk$structural)
   if (!length(dirs)) return(list(pins = integer(), record = NULL))
-  shape <- Filter(function(x) x$shape, dirs)
-  flat <- Filter(function(x) !x$shape, dirs)
-  zero <- Filter(function(x) x$zero, flat)
-  spread <- Filter(function(x) !x$zero && x$block != "location", flat)
-  loc <- Filter(function(x) !x$zero && x$block == "location", flat)
+  # a lone column of zeros first: whatever its distribution, it enters no
+  # utility
+  zero <- Filter(function(x) x$zero, dirs)
+  rest <- Filter(function(x) !x$zero, dirs)
+  shape <- Filter(function(x) x$shape, rest)
+  flat <- Filter(function(x) !x$shape, rest)
+  spread <- Filter(function(x) x$block != "location", flat)
+  loc <- Filter(function(x) x$block == "location", flat)
   asc_pivot <- Filter(function(x) x$pivot %in% sp$idx$asc, loc)
   conc <- !identical(concentrate, "none") && length(asc_pivot)
+  # A pin at 0 leaves the maximum unchanged when 0 is within its pivot's
+  # bounds and the direction's other parameters, which absorb it, are
+  # unbounded (the constants are, when concentrate_out_asc solves them).
+  # Other pivots are excluded: each is pinned at 0 in its own right.
+  bounded <- is.finite(sp$lower) | is.finite(sp$upper)
+  if (!identical(concentrate, "none")) bounded[sp$idx$asc] <- FALSE
+  piv_all <- vapply(loc, function(x) as.integer(x$pivot), 1L)
+  absorbers_bounded <- function(x) {
+    a <- setdiff(x$support, piv_all)
+    a[bounded[a]]
+  }
+  held <- Filter(function(x) {
+    !(sp$lower[x$pivot] <= 0 && sp$upper[x$pivot] >= 0) ||
+      length(absorbers_bounded(x)) > 0L
+  }, loc)
   stops <- character()
   if (length(zero)) {
     zc <- vapply(zero, function(x) x$column, "")
@@ -951,7 +1104,7 @@
     combos <- if (n_dir <= 2L) {
       unique(vapply(spread, function(x) {
         if (is.null(x$dsigma)) .ident_names(nm[x$support]) else
-          .ident_sigma_text(x$dsigma, chk$scaleW)
+          .ident_sigma_text(x$dsigma, chk$sigma_scale)
       }, ""))
     }
     fixes <- character()
@@ -995,13 +1148,21 @@
         .ident_names(nm[vapply(asc_pivot, function(x) as.integer(x$pivot), 1L)]),
         " cannot be pinned: fit without concentrate_out_asc."))
     }
+  } else if (length(held)) {
+    stops <- c(stops, vapply(held, function(x) {
+      paste(.ident_location_text(x, sp, pin = FALSE),
+            .ident_held_text(x, sp, absorbers_bounded(x)))
+    }, ""))
   }
   if (length(stops)) {
+    pinnable <- length(loc) && !identical(action, "stop") && !conc
     stop(errorCondition(paste0(
       "The model is not identified, so it is not fitted. ",
       paste(stops, collapse = " "),
-      if (length(loc) && !identical(action, "stop") && !conc) {
+      if (pinnable && !length(held)) {
         " (Location dependences alone would be pinned at 0 with a warning.)"
+      } else if (pinnable && length(loc) > length(held)) {
+        " (The other location dependences would be pinned at 0 with a warning.)"
       }, " See `identification` in ?run_mxlogit."),
       class = "choicer_unidentified_specification", call = NULL))
   }
@@ -1026,6 +1187,28 @@
     undetermined = if (length(shape)) nm[unique(unlist(lapply(shape, `[[`, "support")))]
   )
   list(pins = pins, record = record)
+}
+
+#' Why a location dependence's pin at 0 would move the maximum, in words
+#'
+#' @param x The direction.
+#' @param sp The specification.
+#' @param b The parameters that would absorb the pin and are bounded.
+#' @returns Two sentences.
+#' @noRd
+.ident_held_text <- function(x, sp, b) {
+  nm <- sp$names
+  why <- if (!(sp$lower[x$pivot] <= 0 && sp$upper[x$pivot] >= 0)) {
+    paste0("0 is outside ", nm[x$pivot], "'s bounds, so it cannot be pinned there")
+  } else {
+    paste0("A pin of ", nm[x$pivot], " at 0 could move the fit's maximum: ",
+           .ident_names(nm[b]), if (length(b) > 1L) " are" else " is",
+           " bounded, so ", if (length(b) > 1L) "they" else "it",
+           " cannot absorb the pin")
+  }
+  who <- if (length(x$support) > 1L) paste0("one of ", .ident_names(nm[x$support])) else "it"
+  paste0(why, ". Pin ", who, " yourself (`lower` and `upper` at one value ",
+         "its bounds allow), or drop the bounds.")
 }
 
 #' A location dependence, in words

@@ -823,7 +823,8 @@
 #' @param identification What the fit does with parameters the data do not
 #'   identify, found before the draws (see the section below):
 #'   \code{"warn"} (default) pins one parameter of each location dependence
-#'   at 0, with a warning; \code{"stop"} stops instead; \code{"none"} skips
+#'   at 0, with a warning, where the bounds let the others absorb the pin
+#'   (see Identification); \code{"stop"} stops instead; \code{"none"} skips
 #'   the check, and a model that is not identified is fitted as before, its
 #'   information singular and its standard errors \code{NA}. A spread
 #'   dependence, and a lone column of zeros with an outside option, stop the
@@ -1096,7 +1097,11 @@
 #'   coefficient: estimate 0, standard error \code{NA}, marked
 #'   \code{"pinned"} by \code{summary()}. It pins a random coefficient's mean
 #'   before a fixed coefficient, a fixed coefficient before a constant, and a
-#'   later column before an earlier one. A log-normal coefficient pinned so has
+#'   later column before an earlier one; but a parameter with a finite bound
+#'   in \code{lower} or \code{upper} that allows 0 first, and one whose
+#'   bounds exclude 0 last. The others absorb the pin only if they are
+#'   unbounded: where bounds rule that out, the fit stops and says how to pin
+#'   one of the parameters by hand. A log-normal coefficient pinned so has
 #'   its shift \eqn{\exp(\mu)}{exp(mu)} at 1, the coefficients it is a
 #'   combination of absorbing the rest. A column with one value per
 #'   alternative (a product characteristic in a cross-section of markets,
@@ -1116,11 +1121,17 @@
 #'   use a diagonal Cholesky factor, or pin an entry of the factor with
 #'   \code{lower} and \code{upper}.
 #'   \item With an outside option, a column of zeros enters no utility: the
-#'   fit stops.
-#'   \item A direction that moves a log-normal coefficient's spread passes,
-#'   with a message: its law is not its two moments, and its shape can
-#'   identify what they do not. Its standard errors say how well it does.
+#'   fit stops, whatever the coefficient's distribution.
+#'   \item A direction that moves the covariance of a log-normal coefficient
+#'   and a coefficient that some unit's differences involve with it (itself
+#'   included) passes, with a message: that law is not its two moments, and
+#'   its shape can identify what they do not. Its standard errors say how
+#'   well it does. A direction that moves only covariances that no unit
+#'   involves is a spread dependence, whatever the distributions.
 #' }
+#' Where a column's scale is beyond about \eqn{10^{\pm 150}}{1e+-150}, the
+#' check's moments overflow: it is skipped, with a message, and the fit goes
+#' on unchecked.
 #' A fit records the parameters pinned by \code{lower == upper}, its own and
 #' the check's, and inverts the information of the free ones: the pinned
 #' rows and columns of \code{vcov()} are \code{NA}, while \code{summary()}'s
