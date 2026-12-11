@@ -531,21 +531,28 @@ designs of their own, described where they appear.
   study (census-style designs of 20,000 and 200,000 students, claims-style
   panels of 1,500 and 15,000 patients, alternatives never chosen dropped and
   the situations that offer one chosen wherever offered, 50 stored draws,
-  eleven threads), the default fit stopped within 1.1e-4 standard errors of
+  eleven threads), the default fit stopped within 1.2e-4 standard errors of
   the maximum on all four designs. A Newton polish after it certified that
-  maximum at once on three of them (0 to 3% of the fit, its Hessian then
-  serving the variance) and in one step on the largest claims-style design
-  (+20%). Handing over earlier rarely paid: of ten Newton hand-overs after 25
-  to 200 evaluations one was faster (by a fifth) and one as fast; after 25
-  evaluations Newton took 1.5 to 10 times as long as the default fit and, on
-  the smaller claims-style design, certified another local maximum, 13.4
-  log-likelihood units lower. (Times are modeled from the kernels' calls and
-  per-pass costs, the machine being loaded by other work. They predate the
-  faster Hessian under "Standard errors with thousands of constants", which
-  shortens every Newton step.) So
-  `polish = "newton"` after the optimizer's own stop is the recommended check
-  for a reportable fit with many constants; the default stays `"none"`, which
-  leaves every fit as it was, bit for bit.
+  maximum at once on three of them and in one step on the larger claims-style
+  design, for at most 4% of the fit's time, its Hessian then serving the
+  variance. Handing over to Newton sooner, with a small `maxeval`, saves time
+  where the optimizer is slow, at a risk. Of ten hand-overs after 25 to 200
+  evaluations, eight certified the same maximum, in 50 to 98% of the time of
+  the default fit and its polish: on the claims-style designs, where the
+  optimizer takes 175 to 224 evaluations to stop on its own, 50 to 62% after
+  50 or 100 and 92% after 200; on the census-style designs, where it takes 46
+  to 53, 82 to 98%. The other two, after 25 evaluations on the claims-style
+  designs, stopped uncertified at the default 20 Newton steps (`max_iter`),
+  with a warning; allowed 50, one certified another local maximum, 13.4
+  log-likelihood units lower, and the other did not converge. The certificate
+  shows that the estimates are at a maximum, not that it is the highest.
+  (Times are modeled from each fit's kernel calls and the kernels' per-pass
+  costs. Re-run on this version, the fits came within 5% of the time modeled
+  from their calls, and the polish took at most 4% by its own timer too, less
+  the Hessian that the variance reuses.) So `polish = "newton"` after the
+  optimizer's own stop is the recommended check for a reportable fit with many
+  constants; the default stays `"none"`, which leaves every fit as it was, bit
+  for bit.
 - **`concentrate_out_asc`: the constants concentrated out.** With
   `concentrate_out_asc = "profile_likelihood"` the optimizer moves only the
   other parameters, on the profile log-likelihood l*(theta_c) = max_delta
@@ -583,8 +590,8 @@ designs of their own, described where they appear.
   is an error, before the draws; a solve holds two J x J matrices, 0.8 GB each
   at J = 10,000). It is an expert option: in the validation study above the
   profile reached the joint maximum, ending closer to it, in 21 to 49
-  evaluations of the optimizer, but took 2.0 to 3.8 times the joint fit's time
-  (modeled; 1.8 to 4.9 times on the clock), L-BFGS in the default coordinates
+  evaluations of the optimizer, but took 1.8 to 4.3 times the joint fit's time
+  (modeled; the same range on the clock), L-BFGS in the default coordinates
   needing 46 to 224 evaluations of the joint problem. The default, `"none"`,
   leaves every fit as it was.
 

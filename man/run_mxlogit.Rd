@@ -663,10 +663,10 @@ panel fit.
 
 The polish does not change the estimator. From wherever the optimizer
 stopped (at its tolerance or at \code{maxeval}), it finishes the climb to
-the maximum the optimizer approached, which first-order methods such as
-L-BFGS reach slowly when curvatures differ by orders of magnitude
-(thousands of constants, say), and certifies it. It converges when the
-Newton decrement
+a maximum, as a rule the one the optimizer approached, which first-order
+methods such as L-BFGS reach slowly when curvatures differ by orders of
+magnitude (thousands of constants, say), and certifies it. It converges
+when the Newton decrement
 \eqn{\nu = \frac{1}{2} g^\top C^{-1} g}{nu = g' C^-1 g / 2}, with \eqn{g}
 the gradient and \eqn{C} the curvature on the parameters it moves, over
 the mean weight (as if the weights had mean one, whatever their scale),
@@ -686,13 +686,21 @@ likelihood units as the parameters it moves.
 
 In a validation study on census- and claims-style designs (see
 \code{news(package = "choicer")}), the default optimizer stopped within
-\eqn{1.1 \times 10^{-4}}{1.1e-4} standard errors of the maximum, and
+\eqn{1.2 \times 10^{-4}}{1.2e-4} standard errors of the maximum, and
 \code{polish = "newton"} after it certified that maximum at once, or in
-one step, for 0 to 20\% of the fit's time, its Hessian then serving the
-variance. Handing over to it earlier (a small \code{maxeval}) rarely paid:
-one of ten hand-overs was faster, and one certified another local maximum.
-For a reportable fit with many constants, \code{polish = "newton"} after
-the optimizer's own stop is the recommended check.
+one step, for at most 4\% of the fit's time (modeled from the kernels'
+calls), its Hessian then serving the variance. The certificate shows that
+the estimates are at a maximum, not that it is the highest. Handing over to
+Newton sooner (a small \code{maxeval}) saves time where the optimizer is
+slow, at a risk. On the two claims-style designs, where the optimizer takes
+175 and 224 evaluations to stop on its own, hand-overs after 50 and 100
+certified the same maximum in 50 to 62\% of the time of the default fit and
+its polish. Those after 25 stopped uncertified at the default
+\code{max_iter} (20), with a warning; allowed 50 steps, one certified
+another local maximum, 13.4 log-likelihood units lower, and the other did
+not converge. For a reportable fit with many constants,
+\code{polish = "newton"} after the optimizer's own stop is the recommended
+check.
 
 Where the curvature is not positive definite the steps are damped
 (Levenberg-Marquardt); they respect \code{lower}/\code{upper} and pass a
@@ -759,9 +767,10 @@ it.
 Each step costs a curvature evaluation and a line search. A smaller
 \code{maxeval} (nloptr) or \code{maxit} (optim) in \code{control} hands
 the polish a point sooner, but from farther away its steps are shortened
-(and damped where the curvature is not positive definite) and more of them
-are needed: in the study above that rarely paid, which is why the polish
-is recommended after the optimizer's own stop.
+(and damped where the curvature is not positive definite), more of them
+are needed (\code{max_iter} caps them), and they can lead to another local
+maximum, as in the study above. That is why the polish is recommended after
+the optimizer's own stop, although a sooner hand-over can be faster.
 }
 
 \section{Profile likelihood of the constants (concentrate_out_asc)}{
@@ -810,8 +819,8 @@ solve, whose Newton steps each take a pass of the constants' kernel (about
 three gradient passes) and a dense factorization of their block. On the
 study's census- and claims-style designs the profile reached the joint
 fit's maximum, and ended closer to it, in 21 to 49 evaluations of the
-optimizer, but at 2 to 4 times the joint fit's time (modeled from the
-kernels' calls; 1.8 to 4.9 times on the clock), L-BFGS in the default
+optimizer, but at 1.8 to 4.3 times the joint fit's time (modeled from the
+kernels' calls; the same range on the clock), L-BFGS in the default
 coordinates needing 46 to 224 evaluations of the joint problem;
 \code{polish = "newton"} certifies either.
 }
