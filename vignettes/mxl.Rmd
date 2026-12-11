@@ -388,11 +388,18 @@ takes Newton steps on the analytic Hessian from wherever the optimizer stopped a
 certifies the maximum by the Newton decrement: every linear combination of the estimates
 is then within $1.4 \times 10^{-4}$ of its standard error of the maximum of the
 log-likelihood's quadratic model. On simulated census- and claims-style designs with 500
-to 2,600 alternatives, the default fit stopped within $1.1 \times 10^{-4}$ standard errors
-of the maximum, and the polish certified it at once, or in one step, for 0 to 20% of the
-fit's time (its Hessian then serves the standard errors). Stopping the optimizer early to
-hand over to Newton rarely paid (one of ten hand-overs was faster), and once it certified
-another local maximum: let the optimizer stop on its own.
+to 2,600 alternatives, the default fit stopped within $1.2 \times 10^{-4}$ standard errors
+of the maximum, and the polish certified it at once, or in one step, for a few percent of
+the fit's time (its Hessian then serves the standard errors). The certificate says that the
+estimates are at a maximum, not that it is the highest: a mixed logit's simulated
+log-likelihood can have several, and the point where Newton starts decides which one it
+finds. Stopping the optimizer early to hand over to Newton therefore trades safety for
+time. On the claims-style designs, where the optimizer took about 200 evaluations to stop
+on its own, hand-overs after 50 and 100 certified the same maximum in 50 to 62% of the time
+of the default fit and its polish. Those after 25 stopped uncertified at the default cap of
+20 Newton steps, with a warning; allowed 50 steps, one certified another maximum, 13.4
+log-likelihood units lower, and the other did not converge. For estimates you will report,
+let the optimizer stop on its own.
 
 **Can the constants be concentrated out?** `concentrate_out_asc = "profile_likelihood"`
 maximizes over the constants at every value of the other parameters, so the optimizer
@@ -406,8 +413,9 @@ probabilities averaged with the weight $\omega_{ns}$ of draw $s$ given their cho
 is not BLP's share matching, which equates the *unconditional* predicted shares to the
 observed ones and defines a different estimator; with random coefficients the two differ.
 In the study above the profile reached the same maximum, and ended closer to it, but took
-two to four times as long as the joint fit (modeled from the kernels' calls; 1.8 to 4.9
-times on the clock): each of its evaluations solves for the constants anew. It is an expert option.
+1.8 to 4.3 times as long as the joint fit (modeled from the kernels' calls; the same range
+on the clock): each of its evaluations solves for the constants anew. It is an expert
+option.
 
 **Do the standard errors account for the constants?** They must: the constants are
 estimated, and their estimation error moves the other parameters. A profile fit's

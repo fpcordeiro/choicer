@@ -1834,16 +1834,16 @@ a polish, from its last curvature where that is the matrix `se_method` needs (§
 
 **Cost.** A solve from a warm start takes about two Newton steps, each a pass of the
 constants' kernel (about three gradient passes) and a Cholesky factorization of the
-$J_\delta \times J_\delta$ block ($J_\delta^3/3$ operations: 0.17 s at $J_\delta = 2{,}511$
-on 11 threads, 4 to 5 s at 10,000). In the validation study of NEWS (census- and
+$J_\delta \times J_\delta$ block ($J_\delta^3/3$ operations: 0.05 s at $J_\delta = 2{,}511$
+on 11 threads, 1.8 s at 10,000). In the validation study of NEWS (census- and
 claims-style designs of 518 to 2,620 parameters, two sizes each) the profile took 21 to 49
 evaluations of the optimizer and reached the joint maximum, ending closer to it (the joint
 Newton decrement at its stop $3 \times 10^{-13}$ to $3 \times 10^{-10}$, against
-$10^{-10}$ to $2 \times 10^{-8}$ at the default joint fit's stop), but at 2 to 4 times the
-joint fit's time (modeled from the kernels' calls; 1.8 to 4.9 times on the clock): L-BFGS in the coordinates of §1.5 needed only 46 to 224 evaluations of
-the joint problem, each about a third of a pass of the constants' kernel. Profiling would
-pay where the joint optimizer needs many more evaluations than that, which the study did
-not find.
+$10^{-10}$ to $2 \times 10^{-8}$ at the default joint fit's stop), but at 1.8 to 4.3 times
+the joint fit's time (modeled from the kernels' calls; the same range on the clock): L-BFGS
+in the coordinates of §1.5 needed only 46 to 224 evaluations of the joint problem, each
+about a third of a pass of the constants' kernel. Profiling would pay where the joint
+optimizer needs many more evaluations than that, which the study did not find.
 
 *Code reference: `.profile_objective()` and `.concentrate_control()` in
 [R/classes.R](https://github.com/fpcordeiro/choicer/blob/main/R/classes.R);
