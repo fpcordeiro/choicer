@@ -40,16 +40,37 @@ model_display_name <- function(model) {
 #' @export
 print.choicer_fit <- function(x, ...) {
   cat(model_display_name(x$model), "model\n")
-  cat("  N obs:", x$nobs, " | Parameters:", x$n_params, "\n")
+  cat("  N obs:", x$nobs, " | Parameters:", .n_params_label(x), "\n")
   if (!is.null(x$n_persons)) {
     cat("  Respondents:", x$n_persons, "(panel likelihood)\n")
   }
   cat("  Log-likelihood:", format(x$loglik, digits = 6), "\n")
-  cat("  AIC:", format(-2 * x$loglik + 2 * x$n_params, digits = 6), "\n")
+  cat("  AIC:", format(-2 * x$loglik + 2 * .n_free(x), digits = 6), "\n")
   if (!is.na(x$convergence)) {
     cat("  Convergence:", x$convergence, "(", x$message, ")\n")
   }
   invisible(x)
+}
+
+#' The number of parameters a fit estimated
+#'
+#' All but those pinned by `lower == upper`, the caller's or the
+#' identification check's: a fit that pins a parameter at 0 is the fit
+#' without it, and has its degrees of freedom.
+#' @param x A fit, or its summary.
+#' @returns A whole number.
+#' @noRd
+.n_free <- function(x) {
+  x$n_params - length(unlist(x[["pinned", exact = TRUE]]))
+}
+
+#' The number of parameters, for a print
+#' @param x As for `.n_free()`.
+#' @returns The number estimated, with the number pinned, if any.
+#' @noRd
+.n_params_label <- function(x) {
+  n <- .n_free(x)
+  if (isTRUE(n < x$n_params)) paste0(n, " (and ", x$n_params - n, " pinned)") else n
 }
 
 # --- coef --------------------------------------------------------------------
@@ -282,7 +303,10 @@ wesml_vcov.choicer_nl <- function(object, type = c("vcov", "se"), ...) {
 #'
 #' @param object A choicer_fit object.
 #' @param ... Additional arguments (ignored).
-#' @returns A logLik object with df and nobs attributes.
+#' @returns A logLik object with df and nobs attributes. `df` is the number of
+#'   parameters estimated: a mixed logit's parameters pinned by
+#'   `lower == upper`, by the caller or by the identification check (see
+#'   `run_mxlogit()`), are not counted.
 #' @examples
 #' \donttest{
 #' library(data.table)
@@ -300,7 +324,7 @@ wesml_vcov.choicer_nl <- function(object, type = c("vcov", "se"), ...) {
 #' @export
 logLik.choicer_fit <- function(object, ...) {
   val <- object$loglik
-  attr(val, "df") <- object$n_params
+  attr(val, "df") <- .n_free(object)
   attr(val, "nobs") <- object$nobs
   class(val) <- "logLik"
   val
@@ -1088,15 +1112,15 @@ print_se_weighting <- function(x) {
 
 print_footer <- function(x) {
   cat("Log-likelihood:", format(x$loglik, digits = 6), "\n")
-  aic <- -2 * x$loglik + 2 * x$n_params
-  bic <- -2 * x$loglik + log(x$nobs) * x$n_params
+  aic <- -2 * x$loglik + 2 * .n_free(x)
+  bic <- -2 * x$loglik + log(x$nobs) * .n_free(x)
   cat("AIC:", format(aic, digits = 6), " | BIC:", format(bic, digits = 6), "\n")
   print_gof_lines(x$gof)
   if (is.null(x$n_persons)) {
-    cat("N:", x$nobs, " | Parameters:", x$n_params, "\n")
+    cat("N:", x$nobs, " | Parameters:", .n_params_label(x), "\n")
   } else {
     cat("N:", x$nobs, " | Respondents:", x$n_persons,
-        " | Parameters:", x$n_params, "\n")
+        " | Parameters:", .n_params_label(x), "\n")
   }
   if (!is.null(x$elapsed_time)) {
     cat("Optimization time:", round(x$elapsed_time, 2), "s\n")
@@ -1267,7 +1291,11 @@ predict.choicer_mnl <- function(object, type = c("probabilities", "shares"),
 #'   When `NULL` (default), the data stored at fit time is used (requires
 #'   `keep_data = TRUE`). Halton draws are regenerated deterministically from
 #'   `object$draws_info` with one block of draws per choice situation in
-#'   `newdata`.
+#'   `newdata`. Where the fit pinned a parameter that its data cannot tell
+#'   from others (see `identification` in [run_mxlogit()]), data that break
+#'   the dependence, such as a new value for a product characteristic whose
+#'   effect is in the constants, give predictions that depend on the pin, with
+#'   a warning.
 #' @param weights Optional numeric vector with one weight per choice situation,
 #'   used for `type = "shares"` aggregation. For a data.frame `newdata`,
 #'   supply one weight per id in order of first appearance in `newdata`
@@ -1373,11 +1401,14 @@ predict.choicer_mxl <- function(object, type = c("probabilities", "shares"),
 #' @param rc_mean Logical whether mu estimated
 #' @param pinned The positions of the parameters pinned by `lower == upper`,
 #'   whose rows and columns of `vcov_mat` are 0 (`.vcov_pins_known()`); a
-#'   covariance entry that moves with none of the free ones is known, and its
-#'   standard error NA.
+#'   covariance entry that depends on none of the free ones is known
+#'   (`.mxl_sigma_known()`), and its standard error NA. So is the standard
+#'   error of one that depends on them with derivatives of 0 at the estimate
+#'   (Sigma_22 at L_21 = 0, with L_22 pinned): its first-order variance, 0,
+#'   says nothing of its precision.
 #' @returns List with transformed estimates and se, and `known` (logical, the
 #'   entries the pins determine: a pinned parameter's own transform, and a
-#'   covariance entry that moves with no free parameter)
+#'   covariance entry that depends on no free parameter)
 #' @noRd
 apply_mxl_delta_method <- function(est_theta, se, vcov_mat,
                                    param_map, rc_dist, rc_correlation,
@@ -1421,16 +1452,36 @@ apply_mxl_delta_method <- function(est_theta, se, vcov_mat,
     }
     V_sigma <- J_mat %*% vcov_L %*% t(J_mat)
     se_out[idx_sigma] <- sqrt(diag(V_sigma))
-    # An entry that moves with no free parameter is known: no standard error
     if (length(pinned)) {
       free_L <- !idx_sigma %in% pinned
-      fixed <- rowSums(J_mat[, free_L, drop = FALSE] != 0) == 0
-      se_out[idx_sigma[fixed]] <- NA_real_
-      known[idx_sigma] <- fixed
+      still <- rowSums(J_mat[, free_L, drop = FALSE] != 0) == 0
+      se_out[idx_sigma[still]] <- NA_real_
+      known[idx_sigma] <- .mxl_sigma_known(L_params_hat, free_L, K_w, rc_correlation)
     }
   }
 
   list(estimates = est, se = se_out, known = known)
+}
+
+#' The entries of Sigma that no free Cholesky parameter enters
+#'
+#' Sigma_ij = sum_m L_im L_jm depends on a free entry of L wherever its
+#' partner in a product is free or not zero (a diagonal entry, an
+#' exponential, never is): by the factor's structure, not its derivatives at
+#' the estimate, which vanish with a free entry estimated at 0.
+#' @param L_params The Cholesky parameters.
+#' @param free Logical along them: not pinned.
+#' @param K_w,rc_correlation The factor's dimension and whether it is full.
+#' @returns Logical along Sigma's entries, in the parameters' order.
+#' @noRd
+.mxl_sigma_known <- function(L_params, free, K_w, rc_correlation) {
+  if (!rc_correlation) return(!free)
+  at <- cbind(rep(seq_len(K_w), seq_len(K_w)), sequence(seq_len(K_w)))
+  moves <- live <- matrix(0, K_w, K_w)
+  moves[at] <- free
+  live[at] <- free | at[, 1L] == at[, 2L] | L_params != 0
+  depends <- tcrossprod(moves, live) > 0
+  !(depends | t(depends))[at]
 }
 
 # --- Post-estimation generics ------------------------------------------------
@@ -1696,7 +1747,11 @@ blp.choicer_mnl <- function(object, target_shares, delta_init = NULL,
 #' @param is_random_coef Logical. \code{TRUE} if the variable has a random
 #'   coefficient (is in W), \code{FALSE} if fixed (in X). Default \code{FALSE}.
 #' @param ... Additional arguments (ignored).
-#' @returns A J x J elasticity matrix with alternative labels.
+#' @returns A J x J elasticity matrix with alternative labels. Where the
+#'   data identify the variable's coefficient only jointly with others'
+#'   (\code{fit$identification$aliases}, see Identification in
+#'   \code{\link{run_mxlogit}}), the elasticities are those of the pinned fit,
+#'   one of many that fit the choices alike, and a warning says so.
 #' @examples
 #' \donttest{
 #' library(data.table)
@@ -1723,6 +1778,8 @@ elasticities.choicer_mxl <- function(object, elast_var,
 
   col_names <- if (is_random_coef) colnames(d$W) else colnames(d$X)
   idx <- resolve_var_index(elast_var, col_names)
+  .warn_alias(object, object$param_map[[if (is_random_coef) "mu" else "beta"]][idx],
+              "elasticities")
 
   gp_el <- .mxl_pred_draws(object$draws_info, length(d$M), "elasticities()")
 
@@ -1803,13 +1860,30 @@ diversion_ratios.choicer_mxl <- function(object, wrt_var,
 
   col_names <- if (is_random_coef) colnames(d$W) else colnames(d$X)
   idx <- resolve_var_index(wrt_var, col_names)
+  theta <- object$coefficients
+  X <- d$X
+  if (is_random_coef) {
+    .warn_alias(object, object$param_map$mu[idx], "diversion ratios")
+  } else if (theta[[object$param_map$beta[idx]]] == 0) {
+    # A fixed coefficient cancels from the ratios, but for the 0 / 0 of one
+    # pinned at 0: they are those of any other that is not zero, or of a
+    # column of zeros with a coefficient of 1, which leaves the utilities as
+    # they are
+    other <- which(theta[object$param_map$beta] != 0)
+    if (length(other) > 0L) {
+      idx <- other[1L]
+    } else {
+      X[, idx] <- 0
+      theta[object$param_map$beta[idx]] <- 1
+    }
+  }
 
   gp_dr <- .mxl_pred_draws(object$draws_info, length(d$M),
                            "diversion_ratios()")
 
   mat <- mxl_diversion_ratios_parallel(
-    theta                  = object$coefficients,
-    X                      = d$X,
+    theta                  = theta,
+    X                      = X,
     W                      = d$W,
     alt_idx                = d$alt_idx,
     M                      = d$M,
@@ -1894,7 +1968,10 @@ diversion_ratios.choicer_mxl <- function(object, wrt_var,
 #'   more than 128 random coefficients, the cube itself, read at every
 #'   iteration (the exponentials are still kept, within
 #'   \code{keep_draws_bytes}).
-#' @returns The constants, an n x 1 matrix (see \code{\link{blp}()}).
+#' @returns The constants, an n x 1 matrix (see \code{\link{blp}()}). They
+#'   include the effect of a column that the constants absorb and that the fit
+#'   pinned at 0 (Identification in \code{\link{run_mxlogit}}), as a message
+#'   says.
 #' @examples
 #' \donttest{
 #' library(data.table)
@@ -1921,6 +1998,7 @@ blp.choicer_mxl <- function(object, target_shares, delta_init = NULL,
     stop("`keep_draws_bytes` must be a single non-negative number of bytes ",
          "(0 keeps nothing).", call. = FALSE)
   }
+  .note_constants(object)
   .blp_common(object, target_shares, delta_init, tol, max_iter, method = method,
               control = control, free_ok = TRUE,
               solve = function(start, target, ctl) {

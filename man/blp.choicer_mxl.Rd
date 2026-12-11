@@ -78,7 +78,10 @@ acceleration of the two-level step; \code{"simple"}, that step alone;
 \item{...}{Additional arguments (ignored).}
 }
 \value{
-The constants, an n x 1 matrix (see \code{\link{blp}()}).
+The constants, an n x 1 matrix (see \code{\link{blp}()}). They
+include the effect of a column that the constants absorb and that the fit
+pinned at 0 (Identification in \code{\link{run_mxlogit}}), as a message
+says.
 }
 \description{
 BLP share inversion for the mixed logit

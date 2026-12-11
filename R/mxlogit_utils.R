@@ -33,6 +33,33 @@
   unname(out)
 }
 
+# What the preparation did to random_var_cols, and how to have the columns of
+# W in the caller's hands, for the errors about arguments that it makes
+# ambiguous: `rv_cols` are the columns asked for, `w_drop` the record of the
+# drops (random_var_dropped).
+.kept_columns_text <- function(rv_cols, w_drop) {
+  named <- function(i) paste(rv_cols[i], collapse = ", ")
+  gone <- sort(c(w_drop$within, w_drop$collinear))
+  back <- w_drop$kept_back
+  swapped <- w_drop$swapped
+  # the collinearity check's own drops, which leave the columns it would keep
+  alone <- sort(setdiff(c(w_drop$collinear, back), swapped))
+  list(
+    what = paste0("the preparation ", paste(c(
+      if (length(gone)) paste0("dropped ", named(gone), " from `random_var_cols`"),
+      if (length(back)) paste0("kept ", named(back), " at the end of W, which its ",
+                               "collinearity check would have dropped")),
+      collapse = " and ")),
+    fix = paste0(
+      if (length(gone)) paste0("Leave ", named(gone), " out of `random_var_cols`"),
+      if (length(gone) && length(back)) " and put " else if (length(back)) "Put ",
+      if (length(back)) paste0(named(back), " last in ",
+                               if (length(gone)) "it" else "`random_var_cols`"),
+      if (length(swapped)) paste0(", or leave out ", named(alone), " to keep ",
+                                  named(swapped)),
+      "."))
+}
+
 # Labels of the random-coefficient covariance block, in the order of its
 # Cholesky parameters: <prefix>_<i><j> over the lower triangle by rows, or
 # the diagonal <prefix>_<k><k> without correlation. "L" names the Cholesky
@@ -497,7 +524,12 @@
 #'   error, and \code{rc_dist} takes one entry per column kept. One entry per
 #'   column of \code{input_data$W} is read as it is, as is an
 #'   \code{input_data} whose \code{W} no longer has the columns the
-#'   preparation kept. Default: all normal.
+#'   preparation kept. But where the preparation kept a column that its
+#'   collinearity check would have dropped, \code{W} has other columns, or
+#'   another order, than the check alone would leave
+#'   (\code{\link{prepare_mxl_data}} says when): an entry of 1 that could then
+#'   bind another column than the one meant is an error, which says how to
+#'   order \code{random_var_cols}. Default: all normal.
 #' @param rc_mean Logical indicating whether to estimate means for random
 #'   coefficients.
 #' @param rc_correlation Logical indicating whether random coefficients are
@@ -540,7 +572,11 @@
 #'   units, so a log-normal covariate belongs in units where its coefficient is
 #'   of order one). Where the default start falls outside
 #'   \code{lower}/\code{upper}, it is moved to the nearest bound, with a
-#'   message. A supplied \code{theta_init} is used as given. With
+#'   message. A supplied \code{theta_init} follows the fit's parameters (the
+#'   order of \code{coef()}) and is used as given, except that a parameter
+#'   the identification check pins at 0 moves there, and those that absorb
+#'   the pin move with it, which leaves every choice probability as it was.
+#'   With
 #'   \code{concentrate_out_asc = "profile_likelihood"} the constants start
 #'   instead at the first inner solve's solution, from the log ratios of the
 #'   alternatives' weighted chosen counts to the reference's (default start)
@@ -553,7 +589,11 @@
 #'   \describe{
 #'     \item{\code{NULL}}{(default) Unbounded (\code{-Inf}/\code{Inf}).}
 #'     \item{Unnamed numeric vector of length \code{n_params}}{Full-length
-#'       vector ordered exactly like \code{theta_init} (the nloptr-native form).}
+#'       vector ordered exactly like \code{theta_init} (the nloptr-native form).
+#'       An error where the preparation kept a column of
+#'       \code{random_var_cols} that its collinearity check would have dropped
+#'       and the bounds would then bind other random coefficients than the ones
+#'       meant.}
 #'     \item{Named numeric vector}{Names must be a subset of the parameter
 #'       names (\eqn{\beta} block: column names of \code{X};
 #'       \eqn{\mu} block: \code{Mu_<col>} (if \code{rc_mean = TRUE});
@@ -574,7 +614,9 @@
 #'       columns after the preparation, is taken as it is.}
 #'   }
 #' @param optimizer Optimizer to use: \code{"nloptr"} (default), \code{"optim"},
-#'   or a custom function. See \code{\link{run_mnlogit}} for details.
+#'   or a custom function. See \code{\link{run_mnlogit}} for details. A custom
+#'   function must keep to the \code{lower} and \code{upper} it is given: the
+#'   variance takes a parameter that they pin as known.
 #' @param control List of optimizer-specific control parameters. With
 #'   \code{scale_vars} other than \code{"none"}, settings in parameter units
 #'   apply to the scaled coordinates.
@@ -821,22 +863,23 @@
 #'   s s') / n}{(diag(s) - s s') / n} on that market's block). NULL (default):
 #'   the targets are exact.
 #' @param identification What the fit does with parameters the data do not
-#'   identify, found before the draws (see the section below):
+#'   identify, found before the draws (see Identification below):
 #'   \code{"warn"} (default) pins one parameter of each location dependence
-#'   at 0, with a warning, where the bounds let the others absorb the pin
-#'   (see Identification); \code{"stop"} stops instead; \code{"none"} skips
-#'   the check, and a model that is not identified is fitted as before: its
-#'   information is singular, and its standard errors are \code{NA} or,
-#'   where rounding hides the singularity, finite and of no meaning. A spread
-#'   dependence, and a lone column of zeros with an outside option, stop the
-#'   fit under \code{"warn"} and \code{"stop"} alike.
+#'   at 0, with a warning, where the ranges of the others let them absorb the
+#'   pin, and stops where they may not; \code{"stop"} stops either way;
+#'   \code{"none"} skips the check, and a model that is not identified is
+#'   fitted as before: its information is singular, and its standard errors
+#'   are \code{NA} or, where rounding or the draws' simulation error hides
+#'   the singularity, finite and of no meaning. A spread dependence, and a
+#'   lone column of zeros with an outside option, stop the fit under
+#'   \code{"warn"} and \code{"stop"} alike.
 #' @param identification_control List of settings of the check:
 #'   \code{max_asc} (64, a whole number), the most constants it includes in
-#'   its joint summary of the design. Above it the constants are left out,
-#'   two tests stand in for them (the groups of alternatives that share
-#'   choice situations, directly or through others, and the columns that take
-#'   one value per alternative), and the message of a singular information
-#'   does not name its flat directions.
+#'   its joint summary of the design, whose cost grows with the square of
+#'   their number. Above it the constants are left out, and what they absorb
+#'   is read from the alternatives that share choice situations. The
+#'   dependences found are the same; only the message of a singular
+#'   information then does not name its flat directions.
 #' @section Newton phase (polish):
 #' The polish does not change the estimator. From wherever the optimizer
 #' stopped (at its tolerance or at \code{maxeval}), it finishes the climb to
@@ -1076,76 +1119,121 @@
 #' coefficients on the unit's own differences, which a unit reveals only for
 #' combinations of the columns that vary within it. Before the draws, the fit
 #' finds the combinations of the free parameters (those not pinned by
-#' \code{lower == upper}) that these two moments leave undetermined: the
-#' null space of the moments' Jacobian at a generic point of the parameter
-#' space (deterministic, and the random-number stream is not touched), from
-#' one pass over the design and a walk over the units. For normal random
-#' coefficients the likelihood is exactly flat along such a direction,
-#' whatever the draws: the information is singular, and before this check
-#' the fit stopped wherever its optimizer did, its standard errors \code{NA}
-#' or, where rounding hid the singularity, finite and of no meaning.
+#' \code{lower == upper}) that leave every unit's location and spread as they
+#' are: the null space of these two moments' Jacobian at a generic point of
+#' the parameter space (deterministic, and the random-number stream is not
+#' touched), from one pass over the design and a walk over the units. With
+#' such a combination the integrated likelihood has no unique maximum. Fitted
+#' all the same, the model's estimates are wherever the optimizer stops, and
+#' its standard errors \code{NA} or, where rounding or the draws' simulation
+#' error hides the singular information, finite and of no meaning.
 #' \itemize{
 #'   \item A location dependence: within every choice situation (in every row,
 #'   with an outside option) a column is a combination of other columns (as
 #'   \code{x} and \code{x + age} differ by \code{age}); or a column takes
-#'   one value per alternative, so that the constants absorb it; or a group
+#'   one value per alternative, so that the constants absorb it (it may add
+#'   something that a situation's alternatives have in common, as the
+#'   logarithm of price over income does where each product has one price);
+#'   or a group
 #'   of alternatives shares no choice situation with the rest, directly or
 #'   through others, so that its constants have no common level with theirs.
-#'   Any value of one of the dependence's parameters gives the same maximum,
-#'   the others absorbing it, so under \code{"warn"} the fit pins one at 0
-#'   and warns (class \code{choicer_unidentified_specification}), naming what
-#'   absorbs its effect; it reports it as \code{lm()} reports an aliased
-#'   coefficient: estimate 0, standard error \code{NA}, marked
-#'   \code{"pinned"} by \code{summary()}. It pins a random coefficient's mean
-#'   before a fixed coefficient, a fixed coefficient before a constant, and a
-#'   later column before an earlier one; but a parameter with a finite bound
-#'   in \code{lower} or \code{upper} that allows 0 first, and one whose
-#'   bounds exclude 0 last. The others absorb the pin only if they are
-#'   unbounded: where bounds rule that out, the fit stops and says how to pin
-#'   one of the parameters by hand. A log-normal coefficient pinned so has
-#'   its shift \eqn{\exp(\mu)}{exp(mu)} at 1, the coefficients it is a
-#'   combination of absorbing the rest. A column with one value per
-#'   alternative (a product characteristic in a cross-section of markets,
-#'   say) has its mean effect in the constants: project the estimated
-#'   constants on it, with instruments if it is endogenous
-#'   (\code{vignette("mxl")}); \code{use_asc = FALSE} identifies it only by
-#'   setting the constants to zero, a restriction to test.
+#'   Along it the likelihood is exactly flat, whatever the draws, and any
+#'   value of one of its parameters gives the same maximum if the others can
+#'   absorb it. So under \code{"warn"} the fit pins one at 0 and warns (class
+#'   \code{choicer_unidentified_specification}), naming what absorbs its
+#'   effect; it reports it as \code{lm()} reports an aliased coefficient:
+#'   estimate 0, standard error \code{NA}, marked \code{"pinned"} by
+#'   \code{summary()}. It pins a random coefficient's mean before a fixed
+#'   coefficient, a fixed coefficient before a constant, and a later column
+#'   before an earlier one. A column with one value per alternative (a
+#'   product characteristic in a cross-section of markets, say) has its mean
+#'   effect in the constants: project the estimated constants on it, with
+#'   instruments if it is endogenous (\code{vignette("mxl")});
+#'   \code{use_asc = FALSE} identifies it only by setting the constants to
+#'   zero, a restriction to test.
+#'
+#'   The others absorb a pin only within their ranges: the bounds in
+#'   \code{lower} and \code{upper}, and the positive numbers for a log-normal
+#'   coefficient, whose shift \eqn{\exp(\mu)}{exp(mu)} is what enters the
+#'   location (pinned at 0, its mean \eqn{\mu}{mu} puts the shift at 1). With
+#'   a fixed coefficient \eqn{\beta \le 0}{beta <= 0} and a log-normal one on
+#'   the same column, their joint effect \eqn{\beta + \exp(\mu)}{beta +
+#'   exp(mu)} takes any value, but only positive ones at \eqn{\beta = 0}{beta
+#'   = 0} and none above 1 at \eqn{\mu = 0}{mu = 0}. So the fit pins a
+#'   parameter whose range has an end before one that can take any value. It
+#'   lets a parameter with an end absorb a pin only where the pin moves it
+#'   away from that end whatever the estimates, which takes a pin at the
+#'   pinned parameter's own bound of 0. Where no pin at 0 leaves the maximum
+#'   where it is, the fit stops and says how to pin one of the parameters by
+#'   hand.
+#'
+#'   A fit with such pins records the directions they remove in
+#'   \code{fit$identification$aliases}. None of the coefficients that one of
+#'   them moves has a value of its own, the pinned one or those that absorb
+#'   it: \code{\link{wtp}} and \code{\link{consumer_surplus}} stop at such a
+#'   price, \code{wtp()} is \code{NA} for such an attribute, and
+#'   \code{elasticities()} and \code{\link{conditional_tastes}} warn. Choice
+#'   probabilities do not depend on the pin in the estimation data. In other
+#'   data the dependence may not hold: changing a product characteristic whose
+#'   effect is in the constants then predicts no change, whatever its effect,
+#'   and \code{predict()}, \code{\link{logsum}} and
+#'   \code{consumer_surplus()} warn.
 #'   \item A spread dependence: a combination of the covariance's entries
 #'   that no unit reveals, such as the correlation of two random coefficients
 #'   whose columns never vary within the same choice situation of a
 #'   cross-section (a panel whose decision makers meet both kinds of situation
 #'   reveals it), or the covariance of a random intercept for every
 #'   alternative, whose differences have fewer covariance entries than the
-#'   intercepts have parameters. No value of a spread is neutral, so the fit
-#'   stops before the draws, naming the combination of \eqn{\Sigma}{Sigma}'s
-#'   entries and the fixes: leave a column out of \code{random_var_cols},
-#'   use a diagonal Cholesky factor, or pin an entry of the factor with
-#'   \code{lower} and \code{upper}.
+#'   intercepts have parameters. The integrated likelihood is flat along it.
+#'   The simulated one is not: another Cholesky factor gives the same draws
+#'   other values, so at a given number of draws the log-likelihood moves by
+#'   simulation error, which an optimizer can climb. A normalization of the
+#'   covariance can restrict the model, so the fit does not choose one. It
+#'   stops before the draws, naming the combination of
+#'   \eqn{\Sigma}{Sigma}'s entries and the changes that identify the
+#'   covariance: to leave a column out of \code{random_var_cols}, to use a
+#'   diagonal Cholesky factor, or to pin entries of the factor with
+#'   \code{lower} and \code{upper}. A pin can also make such a dependence.
+#'   With a diagonal entry of a full factor pinned so low that its coefficient
+#'   has no spread of its own (an effect on utility below about 1e-7), the
+#'   entries below it only add to the variances that their own rows already
+#'   give, and the fit stops.
 #'   \item With an outside option, a column of zeros enters no utility: the
 #'   fit stops, whatever the coefficient's distribution.
-#'   \item A direction that moves the covariance of a log-normal coefficient
-#'   and a coefficient that some unit's differences involve with it (itself
-#'   included) passes, with a message: that law is not its two moments, and
-#'   its shape can identify what they do not. Its standard errors say how
-#'   well it does. A direction that moves only covariances that no unit
-#'   involves is a spread dependence, whatever the distributions.
+#'   \item Next to a log-normal coefficient a unit's law is not its two
+#'   moments. It takes from \eqn{\Sigma}{Sigma} the entries among the
+#'   log-normal coefficients that the unit's differences involve, their
+#'   covariances with the combinations of normal ones that vary within it,
+#'   and these combinations' covariance. A direction that moves none of them,
+#'   in any unit, is a spread dependence. One that moves some and leaves the
+#'   two moments as they are passes, with a message: the log-normal's shape
+#'   can identify what they do not. Its standard errors say how well it does.
 #' }
-#' Where a column's scale is beyond about \eqn{10^{\pm 150}}{1e+-150}, the
-#' check's moments overflow: it is skipped, with a message, and the fit goes
-#' on unchecked.
+#' A pass does not prove that the choices identify the model. It says that,
+#' near a generic value of the parameters, every change of the free ones moves
+#' the law of some unit's utility differences to first order, which
+#' identification requires. It does not say that the choice probabilities
+#' move with it: in a cross-section of binary situations with no location
+#' effect, a random utility difference symmetric around zero gives each
+#' alternative probability one half at any spread. Nor does it speak of
+#' particular values, such as a spread of zero, or of precision, which the
+#' standard errors measure.
+#'
 #' A fit records the parameters pinned by \code{lower == upper}, its own and
 #' the check's, and inverts the information of the free ones: the pinned
-#' rows and columns of \code{vcov()} are \code{NA}, while \code{summary()}'s
-#' covariance entries and \code{\link{wtp}} take them as known. Without
+#' rows and columns of \code{vcov()} are \code{NA}, \code{summary()}'s
+#' covariance entries and \code{\link{wtp}} take them as known, and
+#' \code{logLik()}'s degrees of freedom do not count them. Without
 #' pins the variance is unchanged. A singular information's message, with or
 #' without the check, names its flat directions, one parameter to pin in
 #' each (at most \code{max_asc} constants). The walk over the units stops as
 #' soon as the units read identify all that the pooled design can: a model
-#' that is identified reads few, one whose spread they do not identify reads
-#' them all before it stops (at one thread, about 0.35 seconds a million for
-#' units of one row, such as a cross-section's situations with one inside
-#' alternative and an outside option, and 30 seconds a million for
-#' others).
+#' that is identified reads few. One whose spread they do not identify can
+#' read them all, at two values of the parameters and for the changes it
+#' tries, before it stops: at one thread, with two or three random
+#' coefficients, 0.4 seconds a million units of one row (a cross-section's
+#' situations with one inside alternative and an outside option, say) and 1.5
+#' to 4 seconds a million units of two to ten rows.
 #' @returns A \code{choicer_mxl} object (inherits from \code{choicer_fit}).
 #'   Standard S3 methods available: \code{summary()}, \code{coef()},
 #'   \code{vcov()}, \code{logLik()}, \code{AIC()}, \code{BIC()},
@@ -1155,11 +1243,16 @@
 #'   \eqn{\log n} penalty. A fit with parameters pinned by
 #'   \code{lower == upper} carries \code{pinned}, their positions named by
 #'   parameter; one in which the identification check found something,
-#'   \code{identification}: \code{pinned} (the parameters it pinned) and
+#'   \code{identification}: \code{pinned} (the parameters it pinned),
+#'   \code{aliases} (for each, the changes along which the likelihood is
+#'   flat, 1 for the pinned one: of a coefficient, of a constant and, for a
+#'   log-normal coefficient's mean, of \eqn{\exp(\mu)}{exp(mu)}) and
 #'   \code{undetermined} (those that rest on a log-normal coefficient's
 #'   shape); one fitted with a \code{max_asc} other than 64,
 #'   \code{identification_control}. \code{logLik()}'s degrees of freedom,
-#'   and AIC and BIC, count every parameter, pinned ones included. The variance is computed once the optimizer has
+#'   and AIC and BIC, count the parameters estimated, not those pinned;
+#'   \code{coef()} and \code{n_params} keep them all. The variance is
+#'   computed once the optimizer has
 #'   stopped. If that step fails with an error (the kernels' memory check,
 #'   see \code{\link{set_num_threads}}, say), the fit returns its estimates
 #'   without it (\code{vcov} \code{NULL}, \code{NA} standard errors, the
@@ -1569,6 +1662,17 @@ run_mxlogit <- function(
   # coefficients absorb its coefficient (a normal and twice a log-normal draw
   # on w and 2 * w are one coefficient on w that neither distribution gives),
   # so rc_dist must then be given for the kept columns, in W's order.
+  #
+  # That order is random_var_cols' less the columns dropped, unless the
+  # preparation kept some back, at W's end (w_moved). And where it dropped a
+  # column in place of another (w_swapped), because normal coefficients'
+  # variances add up, W does not have the columns that its collinearity check
+  # alone would keep. By position, an entry for a log-normal coefficient, or a
+  # bound (below), could then mean another column than the one it binds: an
+  # error, where the two readings differ.
+  w_moved <- is.unsorted(w_kept)
+  w_swapped <- length(w_drop$swapped) > 0L
+  w_text <- if (!is.null(w_drop)) .kept_columns_text(rv_cols, w_drop)
   if (!is.null(w_drop) && length(rc_dist) == length(rv_cols)) {
     if (length(w_drop$collinear) > 0L) {
       stop("`rc_dist` has an entry for each column of `random_var_cols`, but ",
@@ -1576,13 +1680,33 @@ run_mxlogit <- function(
            paste(rv_cols[w_drop$collinear], collapse = ", "), " as collinear ",
            "with the others, whose random coefficients then absorb the ",
            "dropped ones': their distributions can differ from those asked ",
-           "for. Give `rc_dist` one entry per column kept (",
-           paste(rv_cols[w_kept], collapse = ", "), "), or leave the ",
-           "collinear columns out of `random_var_cols`.", call. = FALSE)
+           "for. ",
+           if (w_swapped) {
+             w_text$fix
+           } else {
+             paste0("Give `rc_dist` one entry per column kept (",
+                    paste(rv_cols[w_kept], collapse = ", "), "), or leave the ",
+                    "collinear columns out of `random_var_cols`.")
+           }, call. = FALSE)
     }
     rc_dist <- rc_dist[w_kept]
+  } else if (length(rc_dist) == K_w && (w_moved || w_swapped)) {
+    logn <- rc_dist %in% 1L
+    if (if (w_swapped) any(logn) else any(logn[rank(w_kept)] != logn)) {
+      stop("`rc_dist` with one entry per column kept is ambiguous: ", w_text$what,
+           ", so the columns kept are ", paste(rv_cols[w_kept], collapse = ", "),
+           ", in this order. ", w_text$fix, call. = FALSE)
+    }
   }
   if (is.null(rc_dist)) rc_dist <- rep(0L, K_w)
+  if (!is.atomic(rc_dist) || is.character(rc_dist) || length(rc_dist) != K_w) {
+    stop("rc_dist must be a vector of length K_w (", K_w, "), one entry per ",
+         "column of W",
+         if (!is.null(colnames(input_data$W))) {
+           paste0(" (", paste(colnames(input_data$W), collapse = ", "), ")")
+         }, ": 0 for a normal random coefficient, 1 for a log-normal one.",
+         call. = FALSE)
+  }
 
   # Parameter index map (built early so the scaling layer can address blocks)
   pos <- 0
@@ -1630,43 +1754,40 @@ run_mxlogit <- function(
   # The Cholesky factor's names number W's random coefficients. Where the
   # preparation dropped some of random_var_cols, or moved some to the end of
   # W, a bound named L_<i><j> could mean either numbering and would bind
-  # another coefficient than the one meant, so it is an error (a positional
-  # bound or start has the wrong length, and Mu_<variable> names the column).
+  # another coefficient than the one meant, so it is an error (Mu_<variable>
+  # names the column). Unnamed bounds have the wrong length after a drop, but
+  # not where a column moved or took another's place.
   named_L <- intersect(c(names(lower), names(upper)), sigma_names)
   if (!is.null(w_drop) && !identical(as.integer(w_kept), seq_along(rv_cols)) &&
       length(named_L) > 0L) {
-    w_gone <- unlist(w_drop[c("within", "collinear")], use.names = FALSE)
-    w_moved <- w_drop$kept_back
     stop("Bounds named by the Cholesky factor (",
-         paste(unique(named_L), collapse = ", "), ") are ambiguous: the ",
-         "preparation ",
-         if (length(w_gone)) {
-           paste0("dropped ", paste(rv_cols[sort(w_gone)], collapse = ", "),
-                  " from `random_var_cols`")
-         },
-         if (length(w_gone) && length(w_moved)) " and ",
-         if (length(w_moved)) {
-           paste0("kept ", paste(rv_cols[w_moved], collapse = ", "),
-                  " at the end of W, which its collinearity check would ",
-                  "have dropped")
-         },
-         ", so L_<i><j> number the columns kept (",
-         paste(rv_cols[w_kept], collapse = ", "), "). ",
-         if (!length(w_moved)) {
-           "Leave the dropped columns out of `random_var_cols` to name these bounds."
-         } else {
-           paste0(if (length(w_gone)) "Leave the dropped columns out of `random_var_cols` and p" else "P",
-                  "ut ", paste(rv_cols[w_moved], collapse = ", "), " last in it to ",
-                  "name these bounds, or give `lower` and `upper` for every ",
-                  "parameter, in the fit's order.")
-         },
+         paste(unique(named_L), collapse = ", "), ") are ambiguous: ",
+         w_text$what, ", so L_<i><j> number the columns kept (",
+         paste(rv_cols[w_kept], collapse = ", "), "). ", w_text$fix,
          call. = FALSE)
   }
 
   # Normalize lower/upper bounds (natural units); a box that holds no start
   # is an error here, before the draws, rather than at the optimizer.
+  by_position <- c(if (is.null(names(lower))) "lower",
+                   if (is.null(names(upper))) "upper")
   lower <- .normalize_bound(lower, param_names, -Inf, "lower")
   upper <- .normalize_bound(upper, param_names,  Inf, "upper")
+  if (w_moved || w_swapped) {
+    blocks <- list(param_map$mu, .mxl_diag_idx(param_map, K_w, rc_correlation))
+    blocks[[3L]] <- setdiff(param_map$sigma, blocks[[2L]])
+    # clear: no bound where the columns changed, one for all where they moved
+    clear <- function(b) {
+      if (w_swapped) return(all(is.infinite(b[unlist(blocks)])))
+      all(vapply(blocks, function(i) length(unique(b[i])) < 2L, NA))
+    }
+    if (!all(vapply(list(lower = lower, upper = upper)[by_position], clear, NA))) {
+      stop("Unnamed `lower` and `upper` are ambiguous: ", w_text$what, ", so the ",
+           "random coefficients they bind are those on ",
+           paste(rv_cols[w_kept], collapse = ", "), ", in this order. ",
+           w_text$fix, call. = FALSE)
+    }
+  }
   bad <- lower > upper | lower == Inf | upper == -Inf
   if (any(bad)) {
     stop("Invalid bounds for ", paste(param_names[bad], collapse = ", "),
@@ -1743,20 +1864,32 @@ run_mxlogit <- function(
   # dependence is pinned at 0 (lower = upper = 0, and a supplied start's
   # value with it), with one warning ("stop": an error); a spread
   # dependence, or a lone column of zeros, stops; a direction that only the
-  # log-normal distribution's shape determines passes, with a message.
+  # log-normal distribution's shape determines passes, with a message. A
+  # layout that the kernels refuse is left to them, which report it at their
+  # first call.
   ident_record <- NULL
-  if (identification != "none") {
+  to_pins <- identity
+  if (identification != "none" &&
+      .mxl_layout_ok(input_data, J - isTRUE(input_data$include_outside_option), n_asc)) {
     ident <- .mxl_ident_respond(
-      .mxl_identification(input_data, rc_dist, rc_mean, use_asc, lower, upper,
+      .mxl_identification(input_data, rc_dist, rc_mean, lower, upper,
                           param_names, param_map,
-                          max_asc = identification_control$max_asc),
+                          max_asc = identification_control$max_asc,
+                          solved = profile || blp),
       identification, concentrate_out_asc,
       units = if (is.null(input_data$Ti)) "choice situation" else "decision maker")
     if (length(ident$pins)) {
       lower[ident$pins] <- 0
       upper[ident$pins] <- 0
-      if (is.numeric(theta_init) && length(theta_init) == n_params) {
-        theta_init[ident$pins] <- 0
+      # a start, or the point of a custom optimizer that ignores the bounds,
+      # moves to the pins along the flat directions, which leaves its
+      # utilities as they are
+      aliases <- ident$record$aliases
+      shifts <- param_map$mu[rc_dist %in% 1L]
+      to_pins <- function(theta) .mxl_to_pins(theta, aliases, param_names, shifts)
+      if (is.numeric(theta_init) && length(theta_init) == n_params &&
+          all(is.finite(theta_init))) {
+        theta_init <- to_pins(theta_init)
       }
     }
     ident_record <- ident$record
@@ -2101,6 +2234,7 @@ run_mxlogit <- function(
       opt$value <- if (blp) s_hat$extra$objective else s_hat$value
     }
   })
+  opt$par <- to_pins(opt$par)
 
   elapsed <- elapsed + t_bpass  # "bhhh"'s gradient pass counts
   conc_record <- NULL
@@ -2306,6 +2440,7 @@ run_mxlogit <- function(
         map = if (scale_vars != "none") map, optimizer = optimizer, theta_init = from,
         eval_f = .lift_sentinel(model_f), lower = lower, upper = upper, control = control
       ), gcFirst = FALSE)
+      opt2$par <- to_pins(opt2$par)
       # (an error in this polish speaks only of a point that stands: below)
       withCallingHandlers(polish_from(opt2, t_opt), choicer_polish_failed = function(w) {
         polish_failed <<- w
@@ -2626,8 +2761,10 @@ run_mxlogit <- function(
 #'       were dropped, or kept back from the collinearity check (see below):
 #'       their positions in it, as a list of `within` (varying within no
 #'       choice situation), `collinear` and, where columns were kept back,
-#'       `kept_back` (at the end of `W`, in this order). `run_mxlogit()` reads
-#'       it to match `rc_dist` and bounds to the columns of `W`.
+#'       `kept_back` (at the end of `W`, in this order) and, of the collinear
+#'       ones, `swapped` (dropped in place of a column kept back).
+#'       `run_mxlogit()` reads it to match `rc_dist` and bounds to the columns
+#'       of `W`.
 #'   }
 #' @section Covariates that vary within no choice situation:
 #' A covariate with one value on all of a choice situation's alternatives, in
@@ -2660,40 +2797,50 @@ run_mxlogit <- function(
 #'
 #' These columns are dropped before collinear ones are looked for, so that a
 #' column of no use to the likelihood cannot decide which column that check
-#' drops: entered after a task's start time (a timestamp, one value per
-#' task), its end time is too close to it at that scale for the QR, which
-#' would drop the end and keep the start. The check for collinear columns
-#' reads the columns' levels, as before, and drops nothing more; two rules
-#' keep back columns it drops, in their place in `X` and at the end of `W`
-#' (where the other random coefficients keep their dimensions of the Halton
-#' sequence, and `rc_dist` given for `random_var_cols` follows them). Without an outside
+#' drops: entered after a task's start time (a timestamp, one value per task),
+#' its end time is too close to it at that scale for the QR, which would drop
+#' the end and keep the start. The check for collinear columns reads the
+#' columns' levels, as before; two rules keep back columns that it would
+#' drop, in their place in `X` and at the end of `W` (where the other random
+#' coefficients keep their dimensions of the Halton sequence, and an `rc_dist`
+#' with an entry for each of `random_var_cols` follows them). Without an outside
 #' option a common origin cancels from every utility difference, so a column
-#' comes back when the check run on the columns centered on their sample
-#' means keeps it: two timestamps that differ by seconds look collinear at
-#' their levels, not as deviations from their means. And under a diagonal
-#' Cholesky factor the columns of `random_var_cols` that it drops all come
-#' back when the choice situations (a panel's decision makers) identify
-#' every random coefficient's spread, columns kept back included: with
+#' comes back when the check run on the columns centered on their sample means
+#' keeps it: two timestamps that differ by seconds look collinear at their
+#' levels, not as deviations from their means. And under a diagonal Cholesky
+#' factor a dropped column of `random_var_cols` can take part of the model
+#' with it. Each random coefficient then adds a variance of its own to the
+#' utility differences, and variances add up, none of them negative: with
 #' random coefficients on `w1`, `w2` and `w1 + w2`, the third's spread is the
 #' covariance of the first two's effects, which the choices reveal, where
-#' dropping the third would restrict them to be uncorrelated (the model
-#' differs). Where they do not identify every spread the
-#' drop stands, and a message says when it restricts the model, the
-#' dropped columns' spreads making the kept columns' coefficients covary in
-#' a way the choices reveal (`rc_correlation = TRUE` estimates that
-#' covariance). A set of columns that depends only within choice situations
-#' keeps all of its columns; the fit decides what its parameters identify
-#' (see "Identification" in `run_mxlogit()`'s help). A random intercept for
-#' every alternative is such a set. The intercepts enter the likelihood only
-#' through their differences across alternatives, whose covariance has
-#' J(J - 1)/2 entries for J alternatives. With three or more alternatives
-#' and a diagonal Cholesky factor (J spreads), dropping one intercept would
-#' make the other alternatives' differences from it uncorrelated, while the
-#' choices identify every spread. With two alternatives, or with a full
-#' factor (J(J + 1)/2 entries), the intercepts have more parameters than that
-#' covariance has entries, and the fit stops before the draws: leave one
-#' intercept out, which under a full factor normalizes rather than
-#' restricts.
+#' dropping the third would restrict them to be uncorrelated. So where the
+#' variances of the columns kept cannot add up to what a dropped column's
+#' would add, that column comes back, and a column goes only where the others
+#' make it redundant, in its levels and in its variance. The one that goes can
+#' then be another than the check drops, and a message names the two: where
+#' `w2` is `w1` for some decision makers and zero for the others, random
+#' coefficients on `w2` and `w1 - w2` give the two groups any two variances,
+#' and those on `w1` and `w2` only a larger one to the first. After such an
+#' exchange, `run_mxlogit()` takes no `rc_dist` with a log-normal coefficient,
+#' and no bounds on the random coefficients, by position: name the columns
+#' that `W` keeps in `random_var_cols` to give them. Where the choice
+#' situations
+#' (a panel's decision makers) do not tell those columns' variances apart the
+#' drop stands, and a message says when it restricts the model
+#' (`rc_correlation = TRUE` covers what it leaves out, as a covariance of the
+#' coefficients kept). The rule takes the random coefficients as normal. A set
+#' of columns that depends only within choice situations keeps all of its
+#' columns; the fit decides what its parameters identify (see "Identification"
+#' in `run_mxlogit()`'s help). A random intercept for every alternative is
+#' such a set. The intercepts enter the likelihood only through their
+#' differences across alternatives, whose covariance has J(J - 1)/2 entries
+#' for J alternatives. With three or more alternatives and a diagonal Cholesky
+#' factor (J spreads), dropping one intercept would make the other
+#' alternatives' differences from it uncorrelated, while the choices identify
+#' every spread. With two alternatives, or with a full factor (J(J + 1)/2
+#' entries), the intercepts have more parameters than that covariance has
+#' entries, and the fit stops before the draws: leave one intercept out, which
+#' under a full factor normalizes rather than restricts.
 #'
 #' With an outside option such a covariate moves the inside alternatives
 #' against the outside option and is kept, with a message (none where no
@@ -2973,22 +3120,25 @@ prepare_mxl_data <- function(
   ##     utility difference, so a column is kept back when the QR on the
   ##     columns centered on their sample means keeps it (two time stamps
   ##     seconds apart look collinear at their levels);
-  ## (b) under a diagonal Cholesky factor, W's drops come back, all together,
-  ##     when the likelihood units' spread forms over all of W's columns
-  ##     identify every diagonal spread (a random coefficient on w1 + w2 next
-  ##     to those on w1 and w2 carries their covariance, which a unit
-  ##     reveals). Where they do not, the drop stays; it restricts the model
-  ##     when the forms identify more of all the columns' diagonal spreads
-  ##     than of the kept columns' alone (the drop sets a covariance to 0),
-  ##     and a message says so.
-  ## Neither rule drops a column the levels keep: a dependence within choice
-  ## situations alone (a dummy for every alternative, or x next to x + age)
-  ## is decided when the model is fitted, which knows rc_dist and the bounds
+  ## (b) under a diagonal Cholesky factor, a drop leaves the model as it was
+  ##     only where the variance that the dropped column's random coefficient
+  ##     adds to the units' utility differences is a sum, with nonnegative
+  ##     weights, of those the kept columns' add (a random coefficient on
+  ##     w1 + w2 next to those on w1 and w2 carries a covariance that they do
+  ##     not). Elsewhere W keeps columns that add up to all the others':
+  ##     drops come back, and a kept column that they make redundant, in its
+  ##     level and in its variance, can go instead. Where the units do not
+  ##     tell those columns' variances apart, the drops stand, and a message
+  ##     says that they restrict the model.
+  ## Neither rule drops a column for a dependence within choice situations
+  ## alone (a dummy for every alternative, or x next to x + age): that is
+  ## decided when the model is fitted, which knows rc_dist and the bounds
   ## (run_mxlogit()'s identification check). A matrix is subset only where it
   ## loses or reorders a column.
   ## w_pos: the positions in random_var_cols of W's columns, which
   ## run_mxlogit() needs to match rc_dist and bounds to the kept columns (the
   ## names repeat nowhere, but a W edited by hand may have lost them).
+  ## w_swapped: those dropped in place of a column that comes back.
   w_pos <- seq_along(random_var_cols)
   w_within <- integer()
   dropped_vars <- character()
@@ -3011,14 +3161,21 @@ prepare_mxl_data <- function(
   X_res <- .collinear_keep(X, include_outside_option)
   W_res <- .collinear_keep(W, include_outside_option)
   w_restricts <- FALSE
+  w_swap <- NULL
+  w_swapped <- integer()
   if (!isTRUE(rc_correlation) && length(W_res$gone) > 0L) {
     rule_b <- .mxl_diag_spreads(W, M, Ti, include_outside_option,
-                                c(W_res$kept, W_res$back))
-    if (rule_b$identified) {
-      W_res$back <- sort(c(W_res$back, W_res$gone))
-      W_res$gone <- integer()
+                                c(W_res$kept, W_res$back), W_res$gone)
+    W_res <- list(
+      kept = setdiff(W_res$kept, rule_b$out),
+      back = sort(c(setdiff(W_res$back, rule_b$out), rule_b$back)),
+      gone = sort(c(setdiff(W_res$gone, rule_b$back), rule_b$out)))
+    if (length(rule_b$out) > 0L) {
+      w_swap <- c(out = paste(colnames(W)[rule_b$out], collapse = ", "),
+                  back = paste(colnames(W)[rule_b$back], collapse = ", "))
+      w_swapped <- w_pos[rule_b$out]
     }
-    w_restricts <- rule_b$restricts && length(W_res$gone) > 0L
+    w_restricts <- rule_b$restricts
     rm(rule_b)
   }
   x_gone <- colnames(X)[X_res$gone]
@@ -3033,17 +3190,24 @@ prepare_mxl_data <- function(
               paste(gone, collapse = ", "))
     }
   }
+  if (!is.null(w_swap)) {
+    message("Under a diagonal Cholesky factor, the collinearity check drops ",
+            w_swap[["out"]], " rather than ", w_swap[["back"]], ": the variances ",
+            "of the random coefficients kept add up to any that those dropped ",
+            "would give the utilities, which would not hold the other way ",
+            "around, since no variance is negative.")
+  }
   if (w_restricts) {
     message("Under a diagonal Cholesky factor, dropping ",
-            paste(w_gone, collapse = ", "), " restricts the model: their ",
-            "random coefficients would make those of the columns kept covary, ",
-            "as the choices can reveal, and without them that covariance is ",
-            "0. rc_correlation = TRUE estimates it.")
+            paste(w_gone, collapse = ", "), " restricts the model: the choices ",
+            "can reveal variances that the random coefficients dropped would ",
+            "add and that those kept cannot add up to. rc_correlation = TRUE ",
+            "covers them, as a covariance of the coefficients kept.")
   }
   # The columns dropped: those that vary within no choice situation, of X
   # then of W, then the collinear ones of X and of W
   dropped_vars <- c(dropped_vars, x_gone, w_gone)
-  rm(X_res, W_res, w_pos, x_gone, w_gone, w_restricts, gone)
+  rm(X_res, W_res, w_pos, x_gone, w_gone, w_swap, w_restricts, gone)
   if (include_outside_option) {
     .check_within_variation(list(covariate_cols = X, random_var_cols = W), M,
                             TRUE)
@@ -3180,6 +3344,7 @@ prepare_mxl_data <- function(
       length(w_back) > 0L) {
     out$random_var_dropped <- list(within = w_within, collinear = w_collinear)
     if (length(w_back) > 0L) out$random_var_dropped$kept_back <- w_back
+    if (length(w_swapped) > 0L) out$random_var_dropped$swapped <- w_swapped
   }
   if (!is.null(cs_provenance)) {
     attr(out, "choice_sampling") <- cs_provenance

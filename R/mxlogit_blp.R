@@ -22,6 +22,8 @@
 #'   X    = It^{-1} (Omega_12 + R Omega_cc) C_d^{-1}
 #'   V_cd = V_c D' - X
 #'   V_d  = D V_c D' - D X - X' D' + C_d^{-1} Omega_cc C_d^{-1}.
+#' Where every continuous parameter is pinned, theta_c is empty and V_d its
+#' last term: the share equations' alone.
 #' D's own sampling error does not enter to first order: it multiplies the
 #' constants' score, whose mean is zero at the truth. Omega by type:
 #' * `"hessian"` and `"bhhh"`, under the model with the weights as
@@ -124,10 +126,12 @@
   }
   if (!is.null(tg[["vcov"]])) Occ <- Occ + tg[["vcov"]] * tcrossprod(tg[["W"]])
 
-  Iti <- tryCatch(equilibrated_inverse(It, .jacobi_scale(It)), error = function(e) {
-    if (!grepl("singular", conditionMessage(e), fixed = TRUE)) stop(e)
-    NULL
-  })
+  Iti <- if (n_c == 0L) It else {  # LAPACK takes no 0 x 0 matrix
+    tryCatch(equilibrated_inverse(It, .jacobi_scale(It)), error = function(e) {
+      if (!grepl("singular", conditionMessage(e), fixed = TRUE)) stop(e)
+      NULL
+    })
+  }
   if (is.null(Iti)) {
     return(fail("the information along the share constraint is singular.", It))
   }
@@ -909,14 +913,17 @@
 #' Half the total gradient's squared length in a curvature of the outer
 #' objective (the variance's along the share constraint, or the differences'
 #' Hessian), over the mean weight: NA where that curvature is not positive
-#' definite (no certificate then, as for the polish's decrement).
+#' definite (no certificate then, as for the polish's decrement), and 0 where
+#' every continuous parameter is pinned: the point is then the share
+#' equations' solution.
 #'
-#' @param It The curvature.
-#' @param g_c The total gradient in theta_c (of the negated log-likelihood).
+#' @param It The curvature, on the free continuous parameters.
+#' @param g_c The total gradient in them (of the negated log-likelihood).
 #' @param w_bar The mean weight.
 #' @returns A number, or NA.
 #' @noRd
 .blp_outer_decrement <- function(It, g_c, w_bar) {
+  if (!length(g_c)) return(0)
   tryCatch({
     chol(It)
     0.5 * sum(g_c * solve(It, g_c)) / w_bar

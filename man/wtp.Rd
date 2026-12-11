@@ -39,7 +39,13 @@ attribute and columns \code{Estimate}, \code{Std_Error}, \code{z_value},
 \code{CI_lower}, \code{CI_upper}. Attributes \code{price_var} and
 \code{level} record the inputs; \code{median_rows} lists rows that are
 median (rather than mean) WTP. Standard errors are NA when the
-variance-covariance matrix is unavailable.
+variance-covariance matrix is unavailable. Where \code{run_mxlogit()}'s
+identification check pinned a coefficient that the data identify only
+jointly with others' (\code{fit$identification$aliases}), none of them
+has a value of its own, the pinned one or the others: a row of any of
+them is NA (\code{unidentified_rows} lists these rows), and as the price
+any of them is an error. A model without the redundant column reports
+the ratio that its exclusion identifies.
 }
 \description{
 Computes willingness-to-pay (WTP) ratios with delta-method standard errors

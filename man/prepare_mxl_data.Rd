@@ -109,8 +109,10 @@ below), then collinear ones.
 were dropped, or kept back from the collinearity check (see below):
 their positions in it, as a list of \code{within} (varying within no
 choice situation), \code{collinear} and, where columns were kept back,
-\code{kept_back} (at the end of \code{W}, in this order). \code{run_mxlogit()} reads
-it to match \code{rc_dist} and bounds to the columns of \code{W}.
+\code{kept_back} (at the end of \code{W}, in this order) and, of the collinear
+ones, \code{swapped} (dropped in place of a column kept back).
+\code{run_mxlogit()} reads it to match \code{rc_dist} and bounds to the columns
+of \code{W}.
 }
 }
 \description{
@@ -158,40 +160,50 @@ estimates differ by simulation error from those of a fit that kept it.
 
 These columns are dropped before collinear ones are looked for, so that a
 column of no use to the likelihood cannot decide which column that check
-drops: entered after a task's start time (a timestamp, one value per
-task), its end time is too close to it at that scale for the QR, which
-would drop the end and keep the start. The check for collinear columns
-reads the columns' levels, as before, and drops nothing more; two rules
-keep back columns it drops, in their place in \code{X} and at the end of \code{W}
-(where the other random coefficients keep their dimensions of the Halton
-sequence, and \code{rc_dist} given for \code{random_var_cols} follows them). Without an outside
+drops: entered after a task's start time (a timestamp, one value per task),
+its end time is too close to it at that scale for the QR, which would drop
+the end and keep the start. The check for collinear columns reads the
+columns' levels, as before; two rules keep back columns that it would
+drop, in their place in \code{X} and at the end of \code{W} (where the other random
+coefficients keep their dimensions of the Halton sequence, and an \code{rc_dist}
+with an entry for each of \code{random_var_cols} follows them). Without an outside
 option a common origin cancels from every utility difference, so a column
-comes back when the check run on the columns centered on their sample
-means keeps it: two timestamps that differ by seconds look collinear at
-their levels, not as deviations from their means. And under a diagonal
-Cholesky factor the columns of \code{random_var_cols} that it drops all come
-back when the choice situations (a panel's decision makers) identify
-every random coefficient's spread, columns kept back included: with
+comes back when the check run on the columns centered on their sample means
+keeps it: two timestamps that differ by seconds look collinear at their
+levels, not as deviations from their means. And under a diagonal Cholesky
+factor a dropped column of \code{random_var_cols} can take part of the model
+with it. Each random coefficient then adds a variance of its own to the
+utility differences, and variances add up, none of them negative: with
 random coefficients on \code{w1}, \code{w2} and \code{w1 + w2}, the third's spread is the
 covariance of the first two's effects, which the choices reveal, where
-dropping the third would restrict them to be uncorrelated (the model
-differs). Where they do not identify every spread the
-drop stands, and a message says when it restricts the model, the
-dropped columns' spreads making the kept columns' coefficients covary in
-a way the choices reveal (\code{rc_correlation = TRUE} estimates that
-covariance). A set of columns that depends only within choice situations
-keeps all of its columns; the fit decides what its parameters identify
-(see "Identification" in \code{run_mxlogit()}'s help). A random intercept for
-every alternative is such a set. The intercepts enter the likelihood only
-through their differences across alternatives, whose covariance has
-J(J - 1)/2 entries for J alternatives. With three or more alternatives
-and a diagonal Cholesky factor (J spreads), dropping one intercept would
-make the other alternatives' differences from it uncorrelated, while the
-choices identify every spread. With two alternatives, or with a full
-factor (J(J + 1)/2 entries), the intercepts have more parameters than that
-covariance has entries, and the fit stops before the draws: leave one
-intercept out, which under a full factor normalizes rather than
-restricts.
+dropping the third would restrict them to be uncorrelated. So where the
+variances of the columns kept cannot add up to what a dropped column's
+would add, that column comes back, and a column goes only where the others
+make it redundant, in its levels and in its variance. The one that goes can
+then be another than the check drops, and a message names the two: where
+\code{w2} is \code{w1} for some decision makers and zero for the others, random
+coefficients on \code{w2} and \code{w1 - w2} give the two groups any two variances,
+and those on \code{w1} and \code{w2} only a larger one to the first. After such an
+exchange, \code{run_mxlogit()} takes no \code{rc_dist} with a log-normal coefficient,
+and no bounds on the random coefficients, by position: name the columns
+that \code{W} keeps in \code{random_var_cols} to give them. Where the choice
+situations
+(a panel's decision makers) do not tell those columns' variances apart the
+drop stands, and a message says when it restricts the model
+(\code{rc_correlation = TRUE} covers what it leaves out, as a covariance of the
+coefficients kept). The rule takes the random coefficients as normal. A set
+of columns that depends only within choice situations keeps all of its
+columns; the fit decides what its parameters identify (see "Identification"
+in \code{run_mxlogit()}'s help). A random intercept for every alternative is
+such a set. The intercepts enter the likelihood only through their
+differences across alternatives, whose covariance has J(J - 1)/2 entries
+for J alternatives. With three or more alternatives and a diagonal Cholesky
+factor (J spreads), dropping one intercept would make the other
+alternatives' differences from it uncorrelated, while the choices identify
+every spread. With two alternatives, or with a full factor (J(J + 1)/2
+entries), the intercepts have more parameters than that covariance has
+entries, and the fit stops before the draws: leave one intercept out, which
+under a full factor normalizes rather than restricts.
 
 With an outside option such a covariate moves the inside alternatives
 against the outside option and is kept, with a message (none where no
