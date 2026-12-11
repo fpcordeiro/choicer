@@ -101,7 +101,10 @@
 #'
 #' Logsum \emph{levels} depend on the ASC normalization (and, more generally,
 #' on any additive utility normalization), so only logsum \emph{differences}
-#' between scenarios (e.g. via \code{newdata}) are meaningful.
+#' between scenarios (e.g. via \code{newdata}) are meaningful, choice situation
+#' by choice situation: without an outside option the choices say nothing of
+#' an amount that a situation adds to all of its alternatives' utilities, and
+#' a level includes whatever the fit's normalizations put there.
 #'
 #' @param object A fitted model object (\code{choicer_mnl}, \code{choicer_mxl},
 #'   or \code{choicer_nl}).
@@ -375,7 +378,10 @@ logsum.choicer_nl <- function(object, newdata = NULL, ...) {
 #'
 #' The price variable must have a \emph{fixed} coefficient. For mixed logit a
 #' random price coefficient is rejected (as in \code{\link{wtp}}): with a
-#' random denominator \eqn{1/(-\alpha)} generally has no finite moments.
+#' random denominator \eqn{1/(-\alpha)} generally has no finite moments. So is
+#' a price coefficient that the data identify only jointly with others'
+#' (\code{fit$identification$aliases}, see Identification in
+#' \code{\link{run_mxlogit}}): its value is a normalization's.
 #'
 #' @param object A fitted model object (\code{choicer_mnl}, \code{choicer_mxl},
 #'   or \code{choicer_nl}).
@@ -455,6 +461,7 @@ consumer_surplus.choicer_mxl <- function(object, price_var, newdata = NULL,
          "currently estimate models in WTP space.")
   }
   price_idx <- .wtp_price_index(object, price_var)
+  .need_price(object, price_idx, "consumer surplus")
   alpha <- unname(object$coefficients[price_idx])
 
   d <- .surplus_resolve_data(object, newdata, needs_draws = TRUE,

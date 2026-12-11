@@ -34,7 +34,11 @@ integer codes from \code{object$alt_mapping}.
 When \code{NULL} (default), the data stored at fit time is used (requires
 \code{keep_data = TRUE}). Halton draws are regenerated deterministically from
 \code{object$draws_info} with one block of draws per choice situation in
-\code{newdata}.}
+\code{newdata}. Where the fit pinned a parameter that its data cannot tell
+from others (see \code{identification} in \code{\link[=run_mxlogit]{run_mxlogit()}}), data that break
+the dependence, such as a new value for a product characteristic whose
+effect is in the constants, give predictions that depend on the pin, with
+a warning.}
 
 \item{weights}{Optional numeric vector with one weight per choice situation,
 used for \code{type = "shares"} aggregation. For a data.frame \code{newdata},

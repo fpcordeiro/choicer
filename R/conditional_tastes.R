@@ -26,9 +26,14 @@
 #' log-normal, with the \eqn{\mu} term present only when
 #' \code{rc_mean = TRUE}. If a variable's mean is carried instead by the same
 #' variable in \code{covariate_cols} (with \code{rc_mean = FALSE}), only its
-#' random part is reported. This is the utility scale; the \code{beta_i}
-#' summaries of \code{run_hmnlogit()} are on the scale of the underlying
-#' normal, i.e. the log of the coefficient for log-normal coordinates.
+#' random part is reported. Where the fit could not tell a random
+#' coefficient's mean from other parameters and pinned one of them
+#' (\code{identification} in \code{\link{run_mxlogit}}), its conditional
+#' means are measured from that pin, with a warning; the standard deviations
+#' and the shares of variance do not depend on it. This is the utility scale;
+#' the \code{beta_i} summaries of \code{run_hmnlogit()} are on the scale of
+#' the underlying normal, i.e. the log of the coefficient for log-normal
+#' coordinates.
 #'
 #' \strong{What it is not.} The conditional mean is not the decision maker's
 #' own \eqn{\beta_n}. It is the average taste among people who would make
@@ -131,6 +136,9 @@ conditional_tastes.choicer_mxl <- function(object, ...) {
   if (is.null(d) || is.null(object$draws_info)) {
     stop("conditional_tastes() needs the stored data and draws; refit with ",
          "keep_data = TRUE.", call. = FALSE)
+  }
+  for (k in seq_along(object$param_map$mu)) {
+    .warn_alias(object, object$param_map$mu[k], "conditional means")
   }
   first <- .unit_first(d)
   n_units <- length(first)

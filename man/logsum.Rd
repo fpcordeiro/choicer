@@ -61,7 +61,10 @@ When the model includes an outside option, its normalized utility
 \details{
 Logsum \emph{levels} depend on the ASC normalization (and, more generally,
 on any additive utility normalization), so only logsum \emph{differences}
-between scenarios (e.g. via \code{newdata}) are meaningful.
+between scenarios (e.g. via \code{newdata}) are meaningful, choice situation
+by choice situation: without an outside option the choices say nothing of
+an amount that a situation adds to all of its alternatives' utilities, and
+a level includes whatever the fit's normalizations put there.
 }
 \section{Methods (by class)}{
 \itemize{

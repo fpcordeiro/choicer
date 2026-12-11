@@ -345,7 +345,7 @@ validate_newdata_list <- function(object, newdata, weights = NULL) {
 #' @returns List with `X`, `W`, `alt_idx`, `M`, `N`, `weights`.
 #' @noRd
 resolve_predict_newdata <- function(object, newdata, weights = NULL) {
-  if (is.data.frame(newdata)) {
+  d <- if (is.data.frame(newdata)) {
     prepare_newdata(object, newdata, weights = weights)
   } else if (is.list(newdata)) {
     validate_newdata_list(object, newdata, weights = weights)
@@ -353,4 +353,6 @@ resolve_predict_newdata <- function(object, newdata, weights = NULL) {
     stop("'newdata' must be a data.frame in long format or a list with ",
          "X, alt_idx, and M.")
   }
+  .warn_newdata_aliases(object, d)
+  d
 }

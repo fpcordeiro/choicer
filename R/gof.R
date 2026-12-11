@@ -112,7 +112,7 @@ print_gof_lines <- function(g) {
 #' Two null models are available for the pseudo R-squared
 #' \eqn{R^2 = 1 - LL / LL_0} (adjusted:
 #' \eqn{R^2_{adj} = 1 - (LL - K) / LL_0} with \eqn{K} the number of estimated
-#' parameters):
+#' parameters, a mixed logit's pinned ones (\code{fit$pinned}) not counted):
 #' \itemize{
 #'   \item \code{"equal_shares"} (default): every alternative in individual
 #'     \eqn{i}'s choice set is equally likely, so
@@ -144,7 +144,7 @@ print_gof_lines <- function(g) {
 #' @returns A \code{choicer_gof} object: a list with \code{loglik},
 #'   \code{loglik_null}, \code{null}, \code{mcfadden_r2},
 #'   \code{mcfadden_r2_adj}, \code{hit_rate}, \code{nobs}, and
-#'   \code{n_params}.
+#'   \code{n_params} (the number of parameters estimated).
 #' @examples
 #' \donttest{
 #' library(data.table)
@@ -177,7 +177,7 @@ gof.choicer_fit <- function(object, null = c("equal_shares", "market_shares"),
     mcfadden_r2_adj = NA_real_,
     hit_rate = NA_real_,
     nobs = object$nobs,
-    n_params = object$n_params
+    n_params = .n_free(object)
   )
 
   if (is.null(object[["data"]])) {
@@ -196,7 +196,7 @@ gof.choicer_fit <- function(object, null = c("equal_shares", "market_shares"),
   }
 
   out$mcfadden_r2 <- 1 - object$loglik / out$loglik_null
-  out$mcfadden_r2_adj <- 1 - (object$loglik - object$n_params) / out$loglik_null
+  out$mcfadden_r2_adj <- 1 - (object$loglik - out$n_params) / out$loglik_null
   out$hit_rate <- .gof_hit_rate(object)
 
   structure(out, class = "choicer_gof")

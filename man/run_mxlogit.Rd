@@ -100,7 +100,12 @@ for; an entry for every column of \code{random_var_cols} is then an
 error, and \code{rc_dist} takes one entry per column kept. One entry per
 column of \code{input_data$W} is read as it is, as is an
 \code{input_data} whose \code{W} no longer has the columns the
-preparation kept. Default: all normal.}
+preparation kept. But where the preparation kept a column that its
+collinearity check would have dropped, \code{W} has other columns, or
+another order, than the check alone would leave
+(\code{\link{prepare_mxl_data}} says when): an entry of 1 that could then
+bind another column than the one meant is an error, which says how to
+order \code{random_var_cols}. Default: all normal.}
 
 \item{rc_mean}{Logical indicating whether to estimate means for random
 coefficients.}
@@ -147,7 +152,11 @@ part, which has no units (that random part has median 1 in the column's
 units, so a log-normal covariate belongs in units where its coefficient is
 of order one). Where the default start falls outside
 \code{lower}/\code{upper}, it is moved to the nearest bound, with a
-message. A supplied \code{theta_init} is used as given. With
+message. A supplied \code{theta_init} follows the fit's parameters (the
+order of \code{coef()}) and is used as given, except that a parameter
+the identification check pins at 0 moves there, and those that absorb
+the pin move with it, which leaves every choice probability as it was.
+With
 \code{concentrate_out_asc = "profile_likelihood"} the constants start
 instead at the first inner solve's solution, from the log ratios of the
 alternatives' weighted chosen counts to the reference's (default start)
@@ -161,7 +170,11 @@ forms:
 \describe{
 \item{\code{NULL}}{(default) Unbounded (\code{-Inf}/\code{Inf}).}
 \item{Unnamed numeric vector of length \code{n_params}}{Full-length
-vector ordered exactly like \code{theta_init} (the nloptr-native form).}
+vector ordered exactly like \code{theta_init} (the nloptr-native form).
+An error where the preparation kept a column of
+\code{random_var_cols} that its collinearity check would have dropped
+and the bounds would then bind other random coefficients than the ones
+meant.}
 \item{Named numeric vector}{Names must be a subset of the parameter
 names (\eqn{\beta} block: column names of \code{X};
 \eqn{\mu} block: \code{Mu_<col>} (if \code{rc_mean = TRUE});
@@ -183,7 +196,9 @@ columns after the preparation, is taken as it is.}
 }}
 
 \item{optimizer}{Optimizer to use: \code{"nloptr"} (default), \code{"optim"},
-or a custom function. See \code{\link{run_mnlogit}} for details.}
+or a custom function. See \code{\link{run_mnlogit}} for details. A custom
+function must keep to the \code{lower} and \code{upper} it is given: the
+variance takes a parameter that they pin as known.}
 
 \item{control}{List of optimizer-specific control parameters. With
 \code{scale_vars} other than \code{"none"}, settings in parameter units
@@ -451,23 +466,24 @@ s s') / n}{(diag(s) - s s') / n} on that market's block). NULL (default):
 the targets are exact.}
 
 \item{identification}{What the fit does with parameters the data do not
-identify, found before the draws (see the section below):
+identify, found before the draws (see Identification below):
 \code{"warn"} (default) pins one parameter of each location dependence
-at 0, with a warning, where the bounds let the others absorb the pin
-(see Identification); \code{"stop"} stops instead; \code{"none"} skips
-the check, and a model that is not identified is fitted as before: its
-information is singular, and its standard errors are \code{NA} or,
-where rounding hides the singularity, finite and of no meaning. A spread
-dependence, and a lone column of zeros with an outside option, stop the
-fit under \code{"warn"} and \code{"stop"} alike.}
+at 0, with a warning, where the ranges of the others let them absorb the
+pin, and stops where they may not; \code{"stop"} stops either way;
+\code{"none"} skips the check, and a model that is not identified is
+fitted as before: its information is singular, and its standard errors
+are \code{NA} or, where rounding or the draws' simulation error hides
+the singularity, finite and of no meaning. A spread dependence, and a
+lone column of zeros with an outside option, stop the fit under
+\code{"warn"} and \code{"stop"} alike.}
 
 \item{identification_control}{List of settings of the check:
 \code{max_asc} (64, a whole number), the most constants it includes in
-its joint summary of the design. Above it the constants are left out,
-two tests stand in for them (the groups of alternatives that share
-choice situations, directly or through others, and the columns that take
-one value per alternative), and the message of a singular information
-does not name its flat directions.}
+its joint summary of the design, whose cost grows with the square of
+their number. Above it the constants are left out, and what they absorb
+is read from the alternatives that share choice situations. The
+dependences found are the same; only the message of a singular
+information then does not name its flat directions.}
 }
 \value{
 A \code{choicer_mxl} object (inherits from \code{choicer_fit}).
@@ -479,11 +495,16 @@ the number of choice situations, which is also the \eqn{n} in BIC's
 \eqn{\log n} penalty. A fit with parameters pinned by
 \code{lower == upper} carries \code{pinned}, their positions named by
 parameter; one in which the identification check found something,
-\code{identification}: \code{pinned} (the parameters it pinned) and
+\code{identification}: \code{pinned} (the parameters it pinned),
+\code{aliases} (for each, the changes along which the likelihood is
+flat, 1 for the pinned one: of a coefficient, of a constant and, for a
+log-normal coefficient's mean, of \eqn{\exp(\mu)}{exp(mu)}) and
 \code{undetermined} (those that rest on a log-normal coefficient's
 shape); one fitted with a \code{max_asc} other than 64,
 \code{identification_control}. \code{logLik()}'s degrees of freedom,
-and AIC and BIC, count every parameter, pinned ones included. The variance is computed once the optimizer has
+and AIC and BIC, count the parameters estimated, not those pinned;
+\code{coef()} and \code{n_params} keep them all. The variance is
+computed once the optimizer has
 stopped. If that step fails with an error (the kernels' memory check,
 see \code{\link{set_num_threads}}, say), the fit returns its estimates
 without it (\code{vcov} \code{NULL}, \code{NA} standard errors, the
@@ -877,76 +898,121 @@ coefficients' means, and their spread, the covariance of the random
 coefficients on the unit's own differences, which a unit reveals only for
 combinations of the columns that vary within it. Before the draws, the fit
 finds the combinations of the free parameters (those not pinned by
-\code{lower == upper}) that these two moments leave undetermined: the
-null space of the moments' Jacobian at a generic point of the parameter
-space (deterministic, and the random-number stream is not touched), from
-one pass over the design and a walk over the units. For normal random
-coefficients the likelihood is exactly flat along such a direction,
-whatever the draws: the information is singular, and before this check
-the fit stopped wherever its optimizer did, its standard errors \code{NA}
-or, where rounding hid the singularity, finite and of no meaning.
+\code{lower == upper}) that leave every unit's location and spread as they
+are: the null space of these two moments' Jacobian at a generic point of
+the parameter space (deterministic, and the random-number stream is not
+touched), from one pass over the design and a walk over the units. With
+such a combination the integrated likelihood has no unique maximum. Fitted
+all the same, the model's estimates are wherever the optimizer stops, and
+its standard errors \code{NA} or, where rounding or the draws' simulation
+error hides the singular information, finite and of no meaning.
 \itemize{
 \item A location dependence: within every choice situation (in every row,
 with an outside option) a column is a combination of other columns (as
 \code{x} and \code{x + age} differ by \code{age}); or a column takes
-one value per alternative, so that the constants absorb it; or a group
+one value per alternative, so that the constants absorb it (it may add
+something that a situation's alternatives have in common, as the
+logarithm of price over income does where each product has one price);
+or a group
 of alternatives shares no choice situation with the rest, directly or
 through others, so that its constants have no common level with theirs.
-Any value of one of the dependence's parameters gives the same maximum,
-the others absorbing it, so under \code{"warn"} the fit pins one at 0
-and warns (class \code{choicer_unidentified_specification}), naming what
-absorbs its effect; it reports it as \code{lm()} reports an aliased
-coefficient: estimate 0, standard error \code{NA}, marked
-\code{"pinned"} by \code{summary()}. It pins a random coefficient's mean
-before a fixed coefficient, a fixed coefficient before a constant, and a
-later column before an earlier one; but a parameter with a finite bound
-in \code{lower} or \code{upper} that allows 0 first, and one whose
-bounds exclude 0 last. The others absorb the pin only if they are
-unbounded: where bounds rule that out, the fit stops and says how to pin
-one of the parameters by hand. A log-normal coefficient pinned so has
-its shift \eqn{\exp(\mu)}{exp(mu)} at 1, the coefficients it is a
-combination of absorbing the rest. A column with one value per
-alternative (a product characteristic in a cross-section of markets,
-say) has its mean effect in the constants: project the estimated
-constants on it, with instruments if it is endogenous
-(\code{vignette("mxl")}); \code{use_asc = FALSE} identifies it only by
-setting the constants to zero, a restriction to test.
+Along it the likelihood is exactly flat, whatever the draws, and any
+value of one of its parameters gives the same maximum if the others can
+absorb it. So under \code{"warn"} the fit pins one at 0 and warns (class
+\code{choicer_unidentified_specification}), naming what absorbs its
+effect; it reports it as \code{lm()} reports an aliased coefficient:
+estimate 0, standard error \code{NA}, marked \code{"pinned"} by
+\code{summary()}. It pins a random coefficient's mean before a fixed
+coefficient, a fixed coefficient before a constant, and a later column
+before an earlier one. A column with one value per alternative (a
+product characteristic in a cross-section of markets, say) has its mean
+effect in the constants: project the estimated constants on it, with
+instruments if it is endogenous (\code{vignette("mxl")});
+\code{use_asc = FALSE} identifies it only by setting the constants to
+zero, a restriction to test.
+
+The others absorb a pin only within their ranges: the bounds in
+\code{lower} and \code{upper}, and the positive numbers for a log-normal
+coefficient, whose shift \eqn{\exp(\mu)}{exp(mu)} is what enters the
+location (pinned at 0, its mean \eqn{\mu}{mu} puts the shift at 1). With
+a fixed coefficient \eqn{\beta \le 0}{beta <= 0} and a log-normal one on
+the same column, their joint effect \eqn{\beta + \exp(\mu)}{beta +
+  exp(mu)} takes any value, but only positive ones at \eqn{\beta = 0}{beta
+  = 0} and none above 1 at \eqn{\mu = 0}{mu = 0}. So the fit pins a
+parameter whose range has an end before one that can take any value. It
+lets a parameter with an end absorb a pin only where the pin moves it
+away from that end whatever the estimates, which takes a pin at the
+pinned parameter's own bound of 0. Where no pin at 0 leaves the maximum
+where it is, the fit stops and says how to pin one of the parameters by
+hand.
+
+A fit with such pins records the directions they remove in
+\code{fit$identification$aliases}. None of the coefficients that one of
+them moves has a value of its own, the pinned one or those that absorb
+it: \code{\link{wtp}} and \code{\link{consumer_surplus}} stop at such a
+price, \code{wtp()} is \code{NA} for such an attribute, and
+\code{elasticities()} and \code{\link{conditional_tastes}} warn. Choice
+probabilities do not depend on the pin in the estimation data. In other
+data the dependence may not hold: changing a product characteristic whose
+effect is in the constants then predicts no change, whatever its effect,
+and \code{predict()}, \code{\link{logsum}} and
+\code{consumer_surplus()} warn.
 \item A spread dependence: a combination of the covariance's entries
 that no unit reveals, such as the correlation of two random coefficients
 whose columns never vary within the same choice situation of a
 cross-section (a panel whose decision makers meet both kinds of situation
 reveals it), or the covariance of a random intercept for every
 alternative, whose differences have fewer covariance entries than the
-intercepts have parameters. No value of a spread is neutral, so the fit
-stops before the draws, naming the combination of \eqn{\Sigma}{Sigma}'s
-entries and the fixes: leave a column out of \code{random_var_cols},
-use a diagonal Cholesky factor, or pin an entry of the factor with
-\code{lower} and \code{upper}.
+intercepts have parameters. The integrated likelihood is flat along it.
+The simulated one is not: another Cholesky factor gives the same draws
+other values, so at a given number of draws the log-likelihood moves by
+simulation error, which an optimizer can climb. A normalization of the
+covariance can restrict the model, so the fit does not choose one. It
+stops before the draws, naming the combination of
+\eqn{\Sigma}{Sigma}'s entries and the changes that identify the
+covariance: to leave a column out of \code{random_var_cols}, to use a
+diagonal Cholesky factor, or to pin entries of the factor with
+\code{lower} and \code{upper}. A pin can also make such a dependence.
+With a diagonal entry of a full factor pinned so low that its coefficient
+has no spread of its own (an effect on utility below about 1e-7), the
+entries below it only add to the variances that their own rows already
+give, and the fit stops.
 \item With an outside option, a column of zeros enters no utility: the
 fit stops, whatever the coefficient's distribution.
-\item A direction that moves the covariance of a log-normal coefficient
-and a coefficient that some unit's differences involve with it (itself
-included) passes, with a message: that law is not its two moments, and
-its shape can identify what they do not. Its standard errors say how
-well it does. A direction that moves only covariances that no unit
-involves is a spread dependence, whatever the distributions.
+\item Next to a log-normal coefficient a unit's law is not its two
+moments. It takes from \eqn{\Sigma}{Sigma} the entries among the
+log-normal coefficients that the unit's differences involve, their
+covariances with the combinations of normal ones that vary within it,
+and these combinations' covariance. A direction that moves none of them,
+in any unit, is a spread dependence. One that moves some and leaves the
+two moments as they are passes, with a message: the log-normal's shape
+can identify what they do not. Its standard errors say how well it does.
 }
-Where a column's scale is beyond about \eqn{10^{\pm 150}}{1e+-150}, the
-check's moments overflow: it is skipped, with a message, and the fit goes
-on unchecked.
+A pass does not prove that the choices identify the model. It says that,
+near a generic value of the parameters, every change of the free ones moves
+the law of some unit's utility differences to first order, which
+identification requires. It does not say that the choice probabilities
+move with it: in a cross-section of binary situations with no location
+effect, a random utility difference symmetric around zero gives each
+alternative probability one half at any spread. Nor does it speak of
+particular values, such as a spread of zero, or of precision, which the
+standard errors measure.
+
 A fit records the parameters pinned by \code{lower == upper}, its own and
 the check's, and inverts the information of the free ones: the pinned
-rows and columns of \code{vcov()} are \code{NA}, while \code{summary()}'s
-covariance entries and \code{\link{wtp}} take them as known. Without
+rows and columns of \code{vcov()} are \code{NA}, \code{summary()}'s
+covariance entries and \code{\link{wtp}} take them as known, and
+\code{logLik()}'s degrees of freedom do not count them. Without
 pins the variance is unchanged. A singular information's message, with or
 without the check, names its flat directions, one parameter to pin in
 each (at most \code{max_asc} constants). The walk over the units stops as
 soon as the units read identify all that the pooled design can: a model
-that is identified reads few, one whose spread they do not identify reads
-them all before it stops (at one thread, about 0.35 seconds a million for
-units of one row, such as a cross-section's situations with one inside
-alternative and an outside option, and 30 seconds a million for
-others).
+that is identified reads few. One whose spread they do not identify can
+read them all, at two values of the parameters and for the changes it
+tries, before it stops: at one thread, with two or three random
+coefficients, 0.4 seconds a million units of one row (a cross-section's
+situations with one inside alternative and an outside option, say) and 1.5
+to 4 seconds a million units of two to ten rows.
 }
 
 \section{Covariates that vary within no choice situation}{
@@ -981,40 +1047,50 @@ estimates differ by simulation error from those of a fit that kept it.
 
 These columns are dropped before collinear ones are looked for, so that a
 column of no use to the likelihood cannot decide which column that check
-drops: entered after a task's start time (a timestamp, one value per
-task), its end time is too close to it at that scale for the QR, which
-would drop the end and keep the start. The check for collinear columns
-reads the columns' levels, as before, and drops nothing more; two rules
-keep back columns it drops, in their place in \code{X} and at the end of \code{W}
-(where the other random coefficients keep their dimensions of the Halton
-sequence, and \code{rc_dist} given for \code{random_var_cols} follows them). Without an outside
+drops: entered after a task's start time (a timestamp, one value per task),
+its end time is too close to it at that scale for the QR, which would drop
+the end and keep the start. The check for collinear columns reads the
+columns' levels, as before; two rules keep back columns that it would
+drop, in their place in \code{X} and at the end of \code{W} (where the other random
+coefficients keep their dimensions of the Halton sequence, and an \code{rc_dist}
+with an entry for each of \code{random_var_cols} follows them). Without an outside
 option a common origin cancels from every utility difference, so a column
-comes back when the check run on the columns centered on their sample
-means keeps it: two timestamps that differ by seconds look collinear at
-their levels, not as deviations from their means. And under a diagonal
-Cholesky factor the columns of \code{random_var_cols} that it drops all come
-back when the choice situations (a panel's decision makers) identify
-every random coefficient's spread, columns kept back included: with
+comes back when the check run on the columns centered on their sample means
+keeps it: two timestamps that differ by seconds look collinear at their
+levels, not as deviations from their means. And under a diagonal Cholesky
+factor a dropped column of \code{random_var_cols} can take part of the model
+with it. Each random coefficient then adds a variance of its own to the
+utility differences, and variances add up, none of them negative: with
 random coefficients on \code{w1}, \code{w2} and \code{w1 + w2}, the third's spread is the
 covariance of the first two's effects, which the choices reveal, where
-dropping the third would restrict them to be uncorrelated (the model
-differs). Where they do not identify every spread the
-drop stands, and a message says when it restricts the model, the
-dropped columns' spreads making the kept columns' coefficients covary in
-a way the choices reveal (\code{rc_correlation = TRUE} estimates that
-covariance). A set of columns that depends only within choice situations
-keeps all of its columns; the fit decides what its parameters identify
-(see "Identification" in \code{run_mxlogit()}'s help). A random intercept for
-every alternative is such a set. The intercepts enter the likelihood only
-through their differences across alternatives, whose covariance has
-J(J - 1)/2 entries for J alternatives. With three or more alternatives
-and a diagonal Cholesky factor (J spreads), dropping one intercept would
-make the other alternatives' differences from it uncorrelated, while the
-choices identify every spread. With two alternatives, or with a full
-factor (J(J + 1)/2 entries), the intercepts have more parameters than that
-covariance has entries, and the fit stops before the draws: leave one
-intercept out, which under a full factor normalizes rather than
-restricts.
+dropping the third would restrict them to be uncorrelated. So where the
+variances of the columns kept cannot add up to what a dropped column's
+would add, that column comes back, and a column goes only where the others
+make it redundant, in its levels and in its variance. The one that goes can
+then be another than the check drops, and a message names the two: where
+\code{w2} is \code{w1} for some decision makers and zero for the others, random
+coefficients on \code{w2} and \code{w1 - w2} give the two groups any two variances,
+and those on \code{w1} and \code{w2} only a larger one to the first. After such an
+exchange, \code{run_mxlogit()} takes no \code{rc_dist} with a log-normal coefficient,
+and no bounds on the random coefficients, by position: name the columns
+that \code{W} keeps in \code{random_var_cols} to give them. Where the choice
+situations
+(a panel's decision makers) do not tell those columns' variances apart the
+drop stands, and a message says when it restricts the model
+(\code{rc_correlation = TRUE} covers what it leaves out, as a covariance of the
+coefficients kept). The rule takes the random coefficients as normal. A set
+of columns that depends only within choice situations keeps all of its
+columns; the fit decides what its parameters identify (see "Identification"
+in \code{run_mxlogit()}'s help). A random intercept for every alternative is
+such a set. The intercepts enter the likelihood only through their
+differences across alternatives, whose covariance has J(J - 1)/2 entries
+for J alternatives. With three or more alternatives and a diagonal Cholesky
+factor (J spreads), dropping one intercept would make the other
+alternatives' differences from it uncorrelated, while the choices identify
+every spread. With two alternatives, or with a full factor (J(J + 1)/2
+entries), the intercepts have more parameters than that covariance has
+entries, and the fit stops before the draws: leave one intercept out, which
+under a full factor normalizes rather than restricts.
 
 With an outside option such a covariate moves the inside alternatives
 against the outside option and is kept, with a message (none where no
