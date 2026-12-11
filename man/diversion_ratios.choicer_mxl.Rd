@@ -36,6 +36,16 @@ the realised coefficient \eqn{\beta_{ik}^s} varies across individuals and
 draws and does not cancel in the ratio. For a variable with a fixed
 coefficient the result is independent of the variable (\eqn{\beta} cancels);
 for a random-coefficient variable it is not.
+
+A fixed coefficient of 0 makes every ratio 0 / 0. Where the identification
+check pinned it there (it is in \code{object$identification$pinned}), 0 is
+a normalization of a coefficient that the likelihood cannot tell from
+others, and the ratios returned are their limit as the coefficient goes to
+0: those of a change in each alternative's utility, which every nonzero
+fixed coefficient gives; a message says so. A coefficient that its bounds
+fix at 0, or an estimate of exactly 0, leaves the variable without effect:
+a change in it moves no shares, and the ratios off the diagonal are
+\code{NaN}, with a warning (of class \code{"choicer_undefined_ratios"}).
 }
 \examples{
 \donttest{

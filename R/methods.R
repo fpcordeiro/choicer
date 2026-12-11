@@ -1295,7 +1295,10 @@ predict.choicer_mnl <- function(object, type = c("probabilities", "shares"),
 #'   from others (see `identification` in [run_mxlogit()]), data that break
 #'   the dependence, such as a new value for a product characteristic whose
 #'   effect is in the constants, give predictions that depend on the pin, with
-#'   a warning.
+#'   a warning that says how far they break it. The dependence must hold to
+#'   the rounding that the check allowed it: a finite difference (a step of
+#'   1e-6 in one alternative's value) breaks it, and so do the estimation
+#'   data stored with fewer digits, by their rounding.
 #' @param weights Optional numeric vector with one weight per choice situation,
 #'   used for `type = "shares"` aggregation. For a data.frame `newdata`,
 #'   supply one weight per id in order of first appearance in `newdata`
@@ -1820,6 +1823,16 @@ elasticities.choicer_mxl <- function(object, elast_var,
 #' coefficient the result is independent of the variable (\eqn{\beta} cancels);
 #' for a random-coefficient variable it is not.
 #'
+#' A fixed coefficient of 0 makes every ratio 0 / 0. Where the identification
+#' check pinned it there (it is in \code{object$identification$pinned}), 0 is
+#' a normalization of a coefficient that the likelihood cannot tell from
+#' others, and the ratios returned are their limit as the coefficient goes to
+#' 0: those of a change in each alternative's utility, which every nonzero
+#' fixed coefficient gives; a message says so. A coefficient that its bounds
+#' fix at 0, or an estimate of exactly 0, leaves the variable without effect:
+#' a change in it moves no shares, and the ratios off the diagonal are
+#' \code{NaN}, with a warning (of class \code{"choicer_undefined_ratios"}).
+#'
 #' @param object A \code{choicer_mxl} object fitted with \code{keep_data = TRUE}.
 #' @param wrt_var Variable used to perturb alternative j's utility: a column
 #'   name (character) or 1-based index. Indexes into X columns for fixed
@@ -1862,19 +1875,35 @@ diversion_ratios.choicer_mxl <- function(object, wrt_var,
   idx <- resolve_var_index(wrt_var, col_names)
   theta <- object$coefficients
   X <- d$X
+  undefined <- NULL
   if (is_random_coef) {
     .warn_alias(object, object$param_map$mu[idx], "diversion ratios")
   } else if (theta[[object$param_map$beta[idx]]] == 0) {
-    # A fixed coefficient cancels from the ratios, but for the 0 / 0 of one
-    # pinned at 0: they are those of any other that is not zero, or of a
-    # column of zeros with a coefficient of 1, which leaves the utilities as
-    # they are
-    other <- which(theta[object$param_map$beta] != 0)
-    if (length(other) > 0L) {
-      idx <- other[1L]
+    name <- names(theta)[object$param_map$beta[idx]]
+    if (name %in% names(object$identification$pinned)) {
+      # A fixed coefficient cancels from the ratios, but for the 0 / 0 of one
+      # at 0. The check's pin is a normalization: the ratios are their limit,
+      # those of any other coefficient that is not zero, or of a column of
+      # zeros with a coefficient of 1, which leaves the utilities as they are
+      message(name, " is pinned at 0 by the identification check: these ",
+              "diversion ratios are their limit as its coefficient goes to 0, ",
+              "those of a change in each alternative's utility, which every ",
+              "nonzero fixed coefficient gives.")
+      other <- which(theta[object$param_map$beta] != 0)
+      if (length(other) > 0L) {
+        idx <- other[1L]
+      } else {
+        X[, idx] <- 0
+        theta[object$param_map$beta[idx]] <- 1
+      }
     } else {
-      X[, idx] <- 0
-      theta[object$param_map$beta[idx]] <- 1
+      undefined <- paste0(
+        name, "'s coefficient is 0",
+        if (name %in% names(object$pinned)) ", where its bounds fix it",
+        ": a change in ", name, " moves no shares, so its diversion ",
+        "ratios are 0 / 0, and those off the diagonal are NaN. A fixed ",
+        "coefficient's ratios are those of a change in an alternative's ",
+        "utility, which any variable with a nonzero fixed coefficient gives.")
     }
   }
 
@@ -1898,6 +1927,10 @@ diversion_ratios.choicer_mxl <- function(object, wrt_var,
     include_outside_option = object$include_outside_option,
     gen_seed = gp_dr$gen_seed, gen_scramble = gp_dr$gen_scramble, gen_S = gp_dr$gen_S
   )
+  if (!is.null(undefined)) {
+    warning(warningCondition(undefined, class = "choicer_undefined_ratios"))
+    mat[row(mat) != col(mat)] <- NaN
+  }
 
   label_matrix(mat, object$alt_mapping)
 }

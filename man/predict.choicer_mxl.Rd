@@ -38,7 +38,10 @@ When \code{NULL} (default), the data stored at fit time is used (requires
 from others (see \code{identification} in \code{\link[=run_mxlogit]{run_mxlogit()}}), data that break
 the dependence, such as a new value for a product characteristic whose
 effect is in the constants, give predictions that depend on the pin, with
-a warning.}
+a warning that says how far they break it. The dependence must hold to
+the rounding that the check allowed it: a finite difference (a step of
+1e-6 in one alternative's value) breaks it, and so do the estimation
+data stored with fewer digits, by their rounding.}
 
 \item{weights}{Optional numeric vector with one weight per choice situation,
 used for \code{type = "shares"} aggregation. For a data.frame \code{newdata},
