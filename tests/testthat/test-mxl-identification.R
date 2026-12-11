@@ -45,8 +45,7 @@ id_warnings <- function(res) {
 
 # The check's own list, on the parameters run_mxlogit() would give the model;
 # `fixed` pins some by name
-id_check <- function(p, rc_dist = NULL, rc_mean = FALSE, use_asc = TRUE, fixed = NULL,
-                     max_asc = 64L) {
+id_check <- function(p, rc_dist = NULL, rc_mean = FALSE, use_asc = TRUE, fixed = NULL) {
   K <- ncol(p$W)
   ij <- if (isTRUE(p$rc_correlation)) which(upper.tri(diag(K), TRUE), arr.ind = TRUE)[, 2:1, drop = FALSE]
   L <- if (is.null(ij)) paste0("L_", seq_len(K), seq_len(K)) else paste0("L_", ij[, 1L], ij[, 2L])
@@ -60,7 +59,34 @@ id_check <- function(p, rc_dist = NULL, rc_mean = FALSE, use_asc = TRUE, fixed =
   stopifnot(!anyNA(at))
   bounds <- lapply(c(-Inf, Inf), function(b) replace(rep(b, length(nm)), at, fixed))
   .mxl_identification(p, rc_dist %||% rep(0L, K), rc_mean, bounds[[1L]], bounds[[2L]],
-                      nm, map[lengths(map) > 0L], max_asc = max_asc)
+                      nm, map[lengths(map) > 0L])
+}
+
+# A location space whose exact directions are a given null space's, over
+# parameters 1 to nrow(null) on unit-norm columns: their R factor spans the
+# complement
+id_space <- function(null) {
+  p <- nrow(null)
+  list(core = null, full = identity, null = null, cand = seq_len(p), lscale = numeric(p),
+       unit = integer(p), alone = list(),
+       ex = list(nt = p, R2 = t(.complement(null)), lam = rep(1, p), tau = .ident_tau(p),
+                 Q = matrix(0, 0L, p), QA = matrix(0, 0L, p), G = matrix(0, 0L, 0L)))
+}
+
+# x and z vary over alternatives, age is the situation's own, and
+# xa = x + age + e z: within situations xa and x differ by e z alone
+id_near <- function(e = 2^-24, seed = 317L, N = 450L, J = 3L) {
+  set.seed(seed)
+  d <- data.frame(id = rep(seq_len(N), each = J), alt = rep(seq_len(J), N))
+  n <- nrow(d)
+  d$x <- sample(-2:2, n, TRUE)
+  d$z <- sample(-2:2, n, TRUE)
+  d$age <- rep(sample(10:40, N, TRUE), each = J)
+  d$w <- stats::rnorm(n)
+  d$xa <- d$x + d$age + e * d$z
+  u <- 0.5 * d$x + 1.8 * d$z - log(-log(stats::runif(n)))
+  d$choice <- as.integer(d$alt == rep(max.col(t(matrix(u, J)), "first"), each = J))
+  d
 }
 
 # A cross-section of N situations of J alternatives: x and w vary over
@@ -398,6 +424,12 @@ test_that("after a move, an argument by position must read the same in both orde
                "those on w1, w2, w4, w3, in this order. Put w3 last in `random_var_cols`.", fixed = TRUE)
   expect_error(fit(p, lower = c(L_33 = 0)), "Put w3 last in `random_var_cols`.", fixed = TRUE)
   expect_identical(fit(p, lower = c(-Inf, rep(-5, 4L)))$data_spec$random_var_cols, paste0("w", 1:4))
+  # a bound on the first spread alone, or one for both of the two that
+  # change places, reads the same in both orders
+  expect_identical(fit(p, lower = c(-Inf, -3, -Inf, -Inf, -Inf))$data_spec$random_var_cols,
+                   paste0("w", 1:4))
+  expect_identical(fit(p, lower = c(-Inf, -Inf, -Inf, -4, -4))$data_spec$random_var_cols,
+                   paste0("w", 1:4))
   q <- prep(paste0("w", c(1, 2, 4, 3)))
   expect_identical(colnames(q$W), colnames(p$W))
   expect_identical(fit(q, lower = third, upper = replace(third, third < 0, Inf))$pinned, c(L_33 = 4L))
@@ -408,6 +440,35 @@ test_that("after a move, an argument by position must read the same in both orde
                "Leave age out of `random_var_cols` and put w3 last in it.", fixed = TRUE)
   expect_identical(fit(p, rc_dist = c(1L, 0L, 0L, 0L))$rc_dist, c(1L, 0L, 0L, 0L))
   expect_identical(fit(p, rc_dist = c(0L, 0L, 0L, 1L, 0L))$rc_dist, c(0L, 0L, 0L, 1L))
+  # under a full factor, time stamps that look collinear at their levels: t2
+  # goes last (rule (a)). Row k of the Cholesky factor has on column j an
+  # entry that depends on the first j columns, in their order, and a diagonal
+  # that depends on the set of the columns before it. So w4's and t2's
+  # entries on w1 and t1, which keep their places, are the same in both
+  # orders, each in its own row; the others are not
+  S <- matrix(c(4, 1, 0.5, 1.2, 1, 3, 0.8, -0.6, 0.5, 0.8, 2, 0.3, 1.2, -0.6, 0.3, 2.5), 4L)
+  caller <- t(chol(S))
+  moved <- t(chol(S[c(1, 2, 4, 3), c(1, 2, 4, 3)]))
+  expect_equal(moved[3:4, 1:2], caller[4:3, 1:2])
+  expect_gt(min(abs(diag(moved)[3:4] - diag(caller)[4:3])), 0.01)
+  d$t1 <- 1e9 + stats::rnorm(nrow(d))
+  d$t2 <- 1e9 + stats::rnorm(nrow(d))
+  p <- suppressWarnings(prepare_mxl_data(d, "id", "alt", "choice", "x", c("w1", "t1", "t2", "w4"),
+                                         rc_correlation = TRUE))
+  expect_identical(colnames(p$W), c("w1", "t1", "w4", "t2"))
+  # x, then L_11, L_21, L_22, L_31, L_32, L_33, L_41, L_42, L_43, L_44: the
+  # rows of w1 and t1 stand; the entries on w1 and t1 stand where w4's and
+  # t2's rows have the same bounds (5 and 8, 6 and 9); L_33, L_43 and L_44
+  # take none
+  b <- rep(-Inf, 11L)
+  for (at in list(2L, 3:4, c(5L, 8L), c(6L, 9L), c(5:6, 8:9))) {
+    expect_identical(colnames(fit(p, lower = replace(b, at, -3))$data$W), colnames(p$W))
+  }
+  for (at in list(5L, 7L, 10L, c(7L, 11L), c(5:6, 8:10))) {
+    expect_error(fit(p, lower = replace(b, at, -3)),
+                 "the random coefficients they bind are those on w1, t1, w4, t2, in this order. Put t2 last in `random_var_cols`.",
+                 fixed = TRUE)
+  }
 })
 
 test_that("a malformed argument or design gets the error it got before the check", {
@@ -445,8 +506,6 @@ test_that("the check reads a W with a row per alternative as the kernels do", {
     y <- id_check(a, rc_dist = rc_dist, rc_mean = TRUE)
     expect_equal(y, x, tolerance = 1e-12)
     expect_length(x$location, 2L)
-    expect_equal(id_check(a, rc_dist = rc_dist, rc_mean = TRUE, max_asc = 0L)$location, x$location,
-                 tolerance = 1e-8)
   }
   f <- lapply(list(p, a), id_fit, polish = "newton", control = list(maxeval = 200L))
   expect_equal(f[[2L]]$loglik, f[[1L]]$loglik, tolerance = 1e-9)
@@ -496,6 +555,109 @@ test_that("a location dependence is pinned at 0 with a warning, as the model wit
   expect_true(all(is.na(res$value$se)))
   expect_true(any(grepl("Its flat directions, one per eigenvalue below 1e-10 of the largest: x, xa (pin xa)",
                         res$messages, fixed = TRUE)))
+})
+
+test_that("a dependence that a column enters by little pins the parameter that needs it", {
+  # xa = x + age + 2^-24 z and z at most 0: z enters the dependence by 2^-24
+  # of what x and xa do, but it needs it, and only z's pin leaves the
+  # maximum, x and xa absorbing it. The start is the model's own point with z
+  # at -0.5 (x's and xa's coefficients, 3.9e7, cancel but for 0.5 x), and
+  # each fit evaluates it alone. One thread: at two, the threads' order of
+  # summation moves the last bits of such utilities.
+  on.exit(set_omp_threads(2L), add = TRUE)
+  set_omp_threads(1L)
+  e <- 2^-24
+  d <- id_near(e)
+  fit <- function(...) {
+    id_collect(suppressMessages(run_mxlogit(
+      d, "id", "alt", "choice", c("x", "xa", "z"), "w", S = 20L, use_asc = FALSE,
+      lower = c(L_11 = -2), upper = c(z = 0, L_11 = -2),
+      theta_init = c(0.5 - 2.3 / e, 2.3 / e, -0.5, -2), control = list(maxeval = 1L), ...)))
+  }
+  free <- fit(identification = "none")$value
+  res <- fit()
+  f <- res$value
+  expect_identical(f$identification$pinned, c(z = 3L))
+  # the start moves along the whole direction, z's part with it: its
+  # log-likelihood stays
+  expect_identical(coef(f)[["z"]], 0)
+  expect_equal(unname(coef(f)[c("x", "xa")]), c(0.5 - 1.8 / e, 1.8 / e))
+  expect_equal(f$loglik, free$loglik, tolerance = 1e-7)
+  a <- f$identification$aliases$z
+  expect_equal(unname(a[c("x", "xa")] / a[["z"]]), c(1, -1) / e, tolerance = 1e-6)
+  # x and xa alone are nearly collinear, which is said, not pinned
+  near <- Filter(function(w) inherits(w, "choicer_near_dependence"), res$warnings)
+  expect_length(near, 1L)
+})
+
+test_that("a dependence among columns at a large level moves no constant", {
+  # x at a level of 1e8 and xa = x + age: within situations their
+  # differences are about 1, with the rounding of values of 1e8, and so are
+  # the constants' levels of the dependence, which are 0. A bounded constant
+  # (ASC_2, whose maximum is 0.59) is then no part of it, and xa is pinned.
+  mk <- function(level) {
+    set.seed(1L)
+    N <- 300L
+    J <- 3L
+    d <- data.frame(id = rep(seq_len(N), each = J), alt = rep(seq_len(J), N))
+    n <- nrow(d)
+    d$x <- level + stats::rnorm(n)
+    d$age <- rep(stats::runif(N, 0, 50), each = J)
+    d$xa <- d$x + d$age
+    d$w <- stats::rnorm(n)
+    u <- 0.5 * (d$x - level) + 0.6 * (d$alt == 2) - log(-log(stats::runif(n)))
+    d$choice <- as.integer(d$alt == rep(max.col(t(matrix(u, J)), "first"), each = J))
+    d
+  }
+  fit <- function(level) {
+    res <- id_collect(suppressMessages(run_mxlogit(
+      mk(level), "id", "alt", "choice", c("x", "xa"), "w", S = 20L,
+      upper = c(ASC_2 = 1), control = list(maxeval = 300L))))
+    expect_length(id_warnings(res), 1L)
+    res$value
+  }
+  f0 <- fit(0)
+  f8 <- fit(1e8)
+  for (f in list(f0, f8)) {
+    expect_identical(names(f$identification$pinned), "xa")
+    expect_identical(names(f$identification$aliases$xa), c("x", "xa"))
+    expect_gt(coef(f)[["ASC_2"]], 0.5)
+  }
+  expect_equal(f8$loglik, f0$loglik, tolerance = 1e-8)
+})
+
+test_that("a near dependence warns and pins nothing: the fit is the unchecked one", {
+  # x and xa = x + age + 2^-24 z: within situations xa is x but for 2^-24 z,
+  # more than rounding, so the model is the one with x and z. Its fits are
+  # compared bit for bit, on one thread: at two, the threads' order of
+  # summation moves their last bits, and the nearly flat direction moves
+  # these far.
+  on.exit(set_omp_threads(2L), add = TRUE)
+  set_omp_threads(1L)
+  d <- id_near()
+  fit <- function(...) {
+    suppressMessages(run_mxlogit(d, "id", "alt", "choice", c("x", "xa"), "w", S = 20L,
+                                 use_asc = FALSE, ...))
+  }
+  # the optimizer stops short of a maximum along the nearly flat direction,
+  # with a warning, checked or not
+  none <- id_collect(fit(identification = "none"))$value
+  for (action in c("warn", "stop")) {
+    res <- id_collect(fit(identification = action))
+    expect_null(res$value$identification)
+    expect_length(id_warnings(res), 0L)
+    near <- Filter(function(w) inherits(w, "choicer_near_dependence"), res$warnings)
+    expect_length(near, 1L)
+    expect_match(conditionMessage(near[[1L]]),
+                 "x, xa are nearly collinear: within every choice situation a combination of their columns varies by only",
+                 fixed = TRUE)
+    expect_identical(res$value$loglik, none$loglik)
+    expect_identical(coef(res$value), coef(none))
+  }
+  # at 2^-52, x + age + e z rounds to x + age: an exact dependence, pinned
+  d <- id_near(2^-52)
+  expect_identical(names(suppressWarnings(fit(), classes = "choicer_unidentified_specification")$pinned),
+                   "xa")
 })
 
 test_that("a user's pin of the dependence's other parameter needs no other", {
@@ -586,7 +748,7 @@ test_that("a location null space gets pins that its other parameters absorb, or 
   null <- qr.Q(qr(cbind(c(1, -1, 0), c(0, 1, -1))))
   pins <- function(...) {
     sp[...names()] <- list(...)
-    r <- .mxl_location_pins(null, 1:3, numeric(3), sp)
+    r <- .mxl_location_pins(id_space(null), sp)
     list(pivot = sort(vapply(r, `[[`, 1L, "pivot")),
          neutral = !any(vapply(r, function(x) x$fixed || length(x$stuck) > 0L, NA)))
   }
@@ -635,7 +797,7 @@ test_that("the search for pins that the others absorb reaches them among many co
   sp$lower[1:3] <- 0
   set.seed(1L)
   null <- qr.Q(qr(rbind(diag(3), matrix(stats::rnorm(120L), 40L))))
-  loc <- .mxl_location_pins(null, 1:43, numeric(43L), sp)
+  loc <- .mxl_location_pins(id_space(null), sp)
   expect_setequal(vapply(loc, `[[`, 1L, "pivot"), 1:3)
   expect_true(all(vapply(loc, function(x) !x$fixed && !length(x$stuck), NA)))
 })
@@ -671,14 +833,28 @@ test_that("what the constants absorb is read by blocks, as the joint summary has
   X <- cbind(q = q[alt], q1 = q[alt] + (seq_along(alt) == 400L), e = e)
   W <- cbind(lpy = log(1:7)[alt] - log(id), e2 = 3 * e + c(2, 0, 1, 1, -1, 0, 0.5)[alt])
   d <- list(X = X, W = W, alt_idx = alt, M = M)
+  # the levels' walk, then the null space of what the levels leave, by blocks
+  # of `rows`
+  absorbed <- function(summ, outside, known, rows) {
+    walk <- .mxl_row_walker(d, summ, 1:5, outside, n_alt)
+    lv <- .mxl_levels(function(f, ...) walk(f, rows, ...), 5L, known, seq_len(n_alt))
+    R <- NULL
+    walk(function(Z, a, b) {
+      f <- qr(rbind(R, Z - lv$q[a, , drop = FALSE] + lv$q[b, , drop = FALSE]), LAPACK = TRUE)
+      R <<- qr.R(f)[, order(f$pivot), drop = FALSE]
+      FALSE
+    }, rows)
+    list(t = .null_space(R), q = lv$q[seq_len(n_alt), , drop = FALSE])
+  }
   for (outside in c(FALSE, TRUE)) {
     summ <- .mxl_within_summary(X, W, alt, M, outside)
     for (fixed in list(1L, c(1L, 4L))) {
       free <- setdiff(seq_len(n_alt), if (outside) fixed[-1L] else fixed)
-      joint <- .mxl_within_summary(X, W, alt, M, outside, free, n_alt)
-      on_z <- .null_space(joint$R)[c(joint$cols$x, joint$cols$w), , drop = FALSE]
+      # the joint summary: the free constants' indicators as columns
+      joint <- .mxl_within_summary(cbind(X, outer(alt, free, "==") + 0), W, alt, M, outside)
+      on_z <- .null_space(joint$R)[c(1:3, 3L + length(free) + 1:2), , drop = FALSE]
       ab <- lapply(c(7, 64, 4096), function(rows) {
-        .mxl_absorbed(d, summ, 1:5, outside, !seq_len(n_alt) %in% free, rows)
+        absorbed(summ, outside, !seq_len(n_alt) %in% free, rows)
       })
       for (x in ab) {
         # the same combinations, whatever the blocks
@@ -698,7 +874,6 @@ test_that("what the constants absorb is read by blocks, as the joint summary has
       expect_identical(ncol(on_z), 3L - outside - (length(fixed) > 1L))
     }
   }
-  expect_identical(dim(.mxl_absorbed(d, summ, integer(), FALSE, logical(7L))$t), c(0L, 0L))
 })
 
 test_that("the chunk loops' paced collection runs from its row threshold", {
@@ -737,10 +912,42 @@ test_that("groups of alternatives that share no situation get one constant pinne
                "cannot be pinned: fit without concentrate_out_asc")
 })
 
-test_that("above the cap, the constants that are free absorb a column, whichever are fixed", {
+test_that("a group of constants is settled with the columns, whatever their number", {
+  # 66 alternatives: 65 and 66 make a market of their own, q marks 65, and
+  # both of their constants are at most 0. The group's level and q's column
+  # are one problem: both constants are pinned, q absorbing 65's, whatever
+  # identification_control's cap (which names a singular information's flat
+  # directions only)
+  on.exit(set_omp_threads(2L), add = TRUE)
+  set_omp_threads(1L)
+  set.seed(12L)
+  N <- 1500L
+  rows <- lapply(seq_len(N), function(i) if (i %% 5L == 0L) 65:66 else sort(sample(64L, 4L)))
+  d <- data.frame(id = rep(seq_len(N), lengths(rows)), alt = unlist(rows))
+  n <- nrow(d)
+  d$x <- stats::rnorm(n)
+  d$w <- stats::rnorm(n)
+  d$q <- as.numeric(d$alt == 65L)
+  u <- 0.7 * d$x + 0.6 * d$q - log(-log(stats::runif(n)))
+  d$choice <- as.integer(stats::ave(u, d$id, FUN = function(v) seq_along(v) == which.max(v)))
+  p <- prepare_mxl_data(d, "id", "alt", "choice", c("x", "q"), "w")
+  fits <- lapply(c(64L, 65L), function(cap) {
+    suppressWarnings(id_fit(p, 10L, upper = c(ASC_65 = 0, ASC_66 = 0), control = list(maxeval = 50L),
+                            identification_control = list(max_asc = cap)),
+                     classes = "choicer_unidentified_specification")
+  })
+  expect_setequal(names(fits[[1L]]$identification$pinned), c("ASC_65", "ASC_66"))
+  expect_identical(fits[[2L]]$identification, fits[[1L]]$identification)
+  expect_identical(fits[[2L]]$loglik, fits[[1L]]$loglik)
+  expect_equal(unname(fits[[1L]]$identification$aliases$ASC_65[c("q", "ASC_65")]), c(-1, 1),
+               tolerance = 1e-12)
+})
+
+test_that("the constants that are free absorb a column, whichever are fixed", {
   # q marks an alternative, or takes one value for each; some constants are
-  # fixed. With the constants in the summary (a cap of 64) or without them (a
-  # cap of 2), the same columns depend on the free constants.
+  # fixed. The same columns depend on the free constants, whatever the
+  # number of constants (identification_control's cap names a singular
+  # information's flat directions only).
   set.seed(6L)
   N <- 150L
   J <- 7L
@@ -751,35 +958,31 @@ test_that("above the cap, the constants that are free absorb a column, whichever
   d$q3 <- as.numeric(d$alt == 3L)
   d$qj <- c(0.3, 1.2, -0.7, 0.3, 2, -1, 0.5)[d$alt]
   d$choice <- as.integer(seq_len(nrow(d)) %in% ((seq_len(N) - 1L) * M + sample(M, N, TRUE)))
-  found <- function(q, fixed, max_asc) {
+  found <- function(q, fixed) {
     p <- prepare_mxl_data(d, "id", "alt", "choice", c("x", q), "w")
-    chk <- id_check(p, fixed = fixed, max_asc = max_asc)
+    chk <- id_check(p, fixed = fixed)
     lapply(chk$location, function(x) chk$sp$names[sort(x$support)])
   }
-  for (cap in c(64L, 2L)) {
-    # q3 is ASC_3's column, free whether ASC_2 is fixed or not
-    expect_identical(found("q3", NULL, cap), list(c("q3", "ASC_3")))
-    expect_identical(found("q3", c(ASC_2 = 0), cap), list(c("q3", "ASC_3")))
-    expect_length(found("q3", c(ASC_3 = 0.4), cap), 0L)
-    # qj takes the reference's value at alternative 4, so it needs every
-    # other constant
-    expect_identical(found("qj", NULL, cap), list(c("qj", paste0("ASC_", c(2, 3, 5:7)))))
-    expect_identical(found("qj", c(ASC_4 = -1), cap), list(c("qj", paste0("ASC_", c(2, 3, 5:7)))))
-    expect_length(found("qj", c(ASC_5 = 0), cap), 0L)
-    # with two such columns, what one fixed constant leaves to one it
-    # leaves to a combination of the two
-    expect_identical(found(c("q3", "qj"), c(ASC_3 = 0), cap),
-                     list(c("q3", "qj", paste0("ASC_", c(2, 5:7)))))
-  }
+  # q3 is ASC_3's column, free whether ASC_2 is fixed or not
+  expect_identical(found("q3", NULL), list(c("q3", "ASC_3")))
+  expect_identical(found("q3", c(ASC_2 = 0)), list(c("q3", "ASC_3")))
+  expect_length(found("q3", c(ASC_3 = 0.4)), 0L)
+  # qj takes the reference's value at alternative 4, so it needs every
+  # other constant
+  expect_identical(found("qj", NULL), list(c("qj", paste0("ASC_", c(2, 3, 5:7)))))
+  expect_identical(found("qj", c(ASC_4 = -1)), list(c("qj", paste0("ASC_", c(2, 3, 5:7)))))
+  expect_length(found("qj", c(ASC_5 = 0)), 0L)
+  # with two such columns, what one fixed constant leaves to one it
+  # leaves to a combination of the two
+  expect_identical(found(c("q3", "qj"), c(ASC_3 = 0)),
+                   list(c("q3", "qj", paste0("ASC_", c(2, 5:7)))))
   # nor need a column take one value per alternative: log(price / income)
   # has the situation's income too, and two columns can do so between them
   d$lpy <- log(c(2, 3, 5, 4, 1, 6, 2.5))[d$alt] - log(d$id)
   d$x2 <- 2 * d$x + c(0, 1, -1, 0.5, 2, 0.3, 0)[d$alt]
-  for (cap in c(64L, 2L)) {
-    expect_identical(found("lpy", NULL, cap), list(c("lpy", paste0("ASC_", 2:7))))
-    expect_identical(found("x2", NULL, cap), list(c("x", "x2", paste0("ASC_", 2:6))))
-    expect_length(found("lpy", c(ASC_5 = 0), cap), 0L)
-  }
+  expect_identical(found("lpy", NULL), list(c("lpy", paste0("ASC_", 2:7))))
+  expect_identical(found("x2", NULL), list(c("x", "x2", paste0("ASC_", 2:6))))
+  expect_length(found("lpy", c(ASC_5 = 0)), 0L)
   # at the fit, in strict mode
   p <- prepare_mxl_data(d, "id", "alt", "choice", c("x", "lpy"), "w")
   for (cap in c(64L, 2L)) {
@@ -795,7 +998,7 @@ test_that("above the cap, the constants that are free absorb a column, whichever
   }
 })
 
-test_that("the constants absorb a log-normal coefficient's mean, above the cap too", {
+test_that("the constants absorb a log-normal coefficient's mean", {
   # each situation has an odd alternative and an even one, so its variance is
   # the sum of the two log-normal coefficients': their means would tell the two
   # spreads apart, but the constants absorb them, unless these are fixed
@@ -809,14 +1012,11 @@ test_that("the constants absorb a log-normal coefficient's mean, above the cap t
   d$choice <- c(1L, 0L)
   p <- prepare_mxl_data(d, "id", "alt", "choice", "x", c("odd", "even"))
   consts <- paste0("ASC_", 2:6)
-  for (cap in c(64L, 2L)) {
-    chk <- id_check(p, rc_dist = c(1L, 1L), max_asc = cap)
-    expect_length(chk$location, 0L)
-    expect_identical(chk$sp$names[chk$shape], c("L_11", "L_22", "ASC_2", "ASC_4", "ASC_6"))
-    chk <- id_check(p, rc_dist = c(1L, 1L), max_asc = cap,
-                    fixed = stats::setNames(numeric(5L), consts))
-    expect_length(chk$shape, 0L)
-  }
+  chk <- id_check(p, rc_dist = c(1L, 1L))
+  expect_length(chk$location, 0L)
+  expect_identical(chk$sp$names[chk$shape], c("L_11", "L_22", "ASC_2", "ASC_4", "ASC_6"))
+  chk <- id_check(p, rc_dist = c(1L, 1L), fixed = stats::setNames(numeric(5L), consts))
+  expect_length(chk$shape, 0L)
 })
 
 test_that("a spread dependence stops the fit, naming the covariance combination", {
@@ -843,6 +1043,35 @@ test_that("a spread dependence stops the fit, naming the covariance combination"
                         person_col = "person")
   res <- id_collect(id_fit(p, control = list(maxeval = 50L)))
   expect_length(id_warnings(res), 0L)
+})
+
+test_that("random coefficients on nearly collinear columns warn and fit; exact ones stop", {
+  # xa = x + age + e z: at e = 2^-28, within situations xa differs from x by
+  # more than rounding, and the fit goes on as the unchecked one does (bit
+  # for bit, on one thread); at 2^-52, x + age + e z rounds to x + age
+  on.exit(set_omp_threads(2L), add = TRUE)
+  set_omp_threads(1L)
+  for (e in 2^-c(28, 52)) {
+    d <- id_near(e)
+    for (rcc in c(FALSE, TRUE)) {
+      fit <- function(...) {
+        suppressMessages(run_mxlogit(d, "id", "alt", "choice", "w", c("x", "xa"), S = 20L,
+                                     use_asc = FALSE, rc_correlation = rcc, ...))
+      }
+      if (e > 2^-40) {
+        res <- id_collect(fit())
+        near <- Filter(function(w) inherits(w, "choicer_near_dependence"), res$warnings)
+        expect_length(near, 1L)
+        expect_match(conditionMessage(near[[1L]]),
+                     "The random coefficients on x, xa are nearly collinear: within every choice situation",
+                     fixed = TRUE)
+        expect_identical(res$value$loglik, fit(identification = "none")$loglik)
+      } else {
+        expect_error(fit(), "The random coefficients' covariance is not identified",
+                     class = "choicer_unidentified_specification")
+      }
+    }
+  }
 })
 
 test_that("the spread stop writes the flat direction in the columns' own units", {
@@ -1394,6 +1623,51 @@ test_that("a wide diagonal model costs the check what its parameters do", {
                "Fix: leave w7, w8, w9, w10, w11 and 53 more out of `random_var_cols`.")
 })
 
+test_that("what the units' laws take from Sigma is read entry by entry", {
+  # a normal coefficient and two log-normal ones that every unit involves:
+  # the log-normal ones' entries, and each one's covariance with the normal
+  # one, picked from Sigma's changes, never a matrix over all its entries
+  set.seed(4L)
+  N <- 40L
+  W <- matrix(stats::rnorm(N * 3L * 3L), ncol = 3L)
+  law <- .mxl_lognormal_rows(W, rep(3L, N), NULL, FALSE, rep(1, 3), rep(1, 3),
+                             c(FALSE, TRUE, TRUE))
+  rows <- law(diag(6L))
+  expect_identical(rows[1:3, ], diag(6L)[c(3L, 5L, 6L), ])
+  expect_identical(abs(rows[4:5, ]), diag(6L)[c(2L, 4L), ])
+  moved <- matrix(stats::rnorm(12L), 6L)
+  expect_equal(law(moved), rows %*% moved, tolerance = 1e-15)
+})
+
+test_that("a start moves along a direction whose units are beyond the doubles' range", {
+  # tiny = 2^-520 x and big = 2^520 (x + age): a coefficient of 2^-520 on big
+  # is one of 2^520 on tiny, whose ratio, 2^1040, no double holds
+  set.seed(14L)
+  N <- 400L
+  J <- 3L
+  n <- N * J
+  d <- data.frame(id = rep(seq_len(N), each = J), alt = rep(seq_len(J), N))
+  d$x <- sample(-2:2, n, TRUE) + 0
+  d$age <- rep(sample(1:5, N, TRUE), each = J) + 0
+  d$w <- stats::rnorm(n)
+  u <- d$x - log(-log(stats::runif(n)))
+  d$choice <- as.integer(d$alt == rep(max.col(t(matrix(u, J)), "first"), each = J))
+  d$tiny <- 2^-520 * d$x
+  d$big <- 2^520 * (d$x + d$age)
+  for (cols in list(c("tiny", "big"), c("big", "tiny"))) {
+    fit <- function(...) {
+      suppressMessages(suppressWarnings(run_mxlogit(
+        d, "id", "alt", "choice", cols, "w", S = 20L, use_asc = FALSE,
+        lower = c(L_11 = -2), upper = c(L_11 = -2), control = list(maxeval = 1L),
+        theta_init = c(unname(c(tiny = 0, big = 2^-520)[cols]), -2), ...)))
+    }
+    f <- fit()
+    expect_identical(names(f$identification$pinned), cols[2L])
+    expect_identical(coef(f)[[cols[2L]]], 0)
+    expect_equal(f$loglik, fit(identification = "none")$loglik, tolerance = 1e-12)
+  }
+})
+
 test_that("a start, or the point of an optimizer without bounds, moves to the pins", {
   d <- id_b1(3L)
   p <- prepare_mxl_data(d, "id", "alt", "choice", c("x", "xa"), "w")
@@ -1416,18 +1690,26 @@ test_that("a start, or the point of an optimizer without bounds, moves to the pi
   expect_identical(coef(f)[["xa"]], 0)
   expect_equal(f$loglik, g$loglik, tolerance = 1e-7)
   expect_equal(coef(f), coef(g), tolerance = 1e-3)
-  # a log-normal coefficient's mean moves as its shift exp(mu) does
+  # a log-normal coefficient's mean moves as its shift exp(mu) does, on
+  # effects in units of 2^unit
   theta <- c(x = 0.4, Mu_x = 0.3, L_11 = 0)
-  aliases <- list(x = c(x = 1, Mu_x = -1))
-  to <- .mxl_to_pins(theta, aliases, names(theta), 2L)
+  unit <- c(x = 0L, Mu_x = 0L)
+  scaled <- list(unit = unit, aliases = list(x = c(x = 1, Mu_x = -1)))
+  to <- .mxl_to_pins(theta, scaled, names(theta), 2L)
   expect_equal(to, c(x = 0, Mu_x = log(exp(0.3) + 0.4), L_11 = 0), tolerance = 1e-14)
-  aliases <- list(Mu_x = c(x = -1, Mu_x = 1))
-  to <- .mxl_to_pins(theta, aliases, names(theta), 2L)
+  scaled <- list(unit = unit, aliases = list(Mu_x = c(x = -1, Mu_x = 1)))
+  to <- .mxl_to_pins(theta, scaled, names(theta), 2L)
   expect_equal(to, c(x = 0.4 + exp(0.3) - 1, Mu_x = 0, L_11 = 0), tolerance = 1e-14)
   # a shift cannot go below zero: it stays, and only the pin moves
-  expect_equal(.mxl_to_pins(c(x = -3, Mu_x = 0.3), list(x = c(x = 1, Mu_x = -1)), c("x", "Mu_x"), 2L),
+  expect_equal(.mxl_to_pins(c(x = -3, Mu_x = 0.3), list(unit = unit, aliases = list(x = c(x = 1, Mu_x = -1))),
+                            c("x", "Mu_x"), 2L),
                c(x = 0, Mu_x = 0.3), tolerance = 1e-14)
-  expect_identical(.mxl_to_pins(to, aliases, names(theta), 2L), to)
+  expect_identical(.mxl_to_pins(to, scaled, names(theta), 2L), to)
+  # units beyond the doubles' range: a coefficient of 2^-520 on 2^520 (x +
+  # age) is one of 2^520 on 2^-520 x, whose natural ratio 2^1040 overflows
+  scaled <- list(unit = c(tiny = -519L, big = 526L), aliases = list(big = c(tiny = -2^-5, big = 1)))
+  to <- .mxl_to_pins(c(tiny = 0, big = 2^-520), scaled, c("tiny", "big"), integer())
+  expect_identical(to, c(tiny = 2^520, big = 0))
 })
 
 # --- pins in the variance ---------------------------------------------------------
@@ -1521,7 +1803,10 @@ test_that("diversion ratios with respect to the one fixed coefficient, pinned, a
   p <- prepare_mxl_data(d, "id", "alt", "choice", "q", "w", person_col = "person")
   f <- suppressWarnings(id_fit(p, polish = "newton"), classes = "choicer_unidentified_specification")
   expect_identical(f$pinned, c(q = 1L))
-  dr <- diversion_ratios(f, "q")
+  # their limit as q's coefficient goes to 0, said so
+  expect_message(dr <- diversion_ratios(f, "q"),
+                 "q is pinned at 0 by the identification check: these diversion ratios are their limit",
+                 fixed = TRUE)
   expect_true(all(colSums(dr) > 0.999999 & colSums(dr) < 1.000001))
   # the same utilities with part of the constants back in q
   g <- f
@@ -1535,10 +1820,19 @@ test_that("diversion ratios with respect to the one fixed coefficient, pinned, a
   shares <- predict(f, type = "shares")
   expect_message(blp(f, shares), "The constants include the effect of q, which the fit pinned at 0",
                  fixed = TRUE)
-  # the caller's own pin at 0 cancels from the ratios too
+  # the caller's own zero leaves x without effect: its ratios are 0 / 0, as
+  # are those of a coefficient estimated at exactly 0
   f <- id_fit(prepare_mxl_data(d, "id", "alt", "choice", c("x", "w"), "w", person_col = "person"),
               lower = c(x = 0), upper = c(x = 0))
-  expect_equal(diversion_ratios(f, "x"), diversion_ratios(f, "w"), tolerance = 1e-10)
+  expect_warning(dr <- diversion_ratios(f, "x"),
+                 "x's coefficient is 0, where its bounds fix it: a change in x moves no shares",
+                 fixed = TRUE, class = "choicer_undefined_ratios")
+  expect_identical(unname(is.nan(dr)), row(dr) != col(dr))
+  expect_identical(unname(diag(dr)), numeric(3L))
+  g <- f
+  g$pinned <- g$pinned[0L]
+  expect_warning(diversion_ratios(g, "x"), "x's coefficient is 0: a change in x moves no shares",
+                 fixed = TRUE, class = "choicer_undefined_ratios")
   expect_no_message(blp(f, predict(f, type = "shares")))
   # a random coefficient's ratios depend on its mean
   d$wa <- d$w + d$id
@@ -1569,6 +1863,20 @@ test_that("predictions on data that break a pinned dependence warn", {
   expect_warning(predict(f, type = "shares", newdata = alone), class = cls,
                  "`newdata` breaks the dependence for which the fit pinned xa at 0", fixed = TRUE)
   expect_warning(logsum(f, newdata = alone), class = cls)
+  # the warning says how far: by a step of 1e-6, a finite difference breaks it
+  # by 1e-6 over the largest |x + age|; stored with six digits, the estimation
+  # data break it by more, so that no cutoff above rounding tells them apart
+  brk <- function(newdata) {
+    msg <- grep("breaks the dependence", capture_warnings(predict(f, newdata = newdata)),
+                value = TRUE)
+    expect_length(msg, 1L)
+    as.numeric(sub(".* by up to (\\S+) of the largest value .*", "\\1", msg))
+  }
+  # (to two digits)
+  expect_equal(brk(alone), 1 / max(abs(d$xa)), tolerance = 0.06)
+  step <- brk(transform(d, x = x + 1e-6 * (alt == 2L)))
+  expect_equal(step, 1e-6 / max(abs(d$xa)), tolerance = 0.06)
+  expect_gt(brk(transform(d, x = signif(x, 6), xa = signif(xa, 6))), step)
   # what the warning says: an equal fit of the estimation data predicts otherwise
   g <- f
   g$coefficients[c("x", "xa")] <- coef(f)[c("x", "xa")] + 0.5 * f$identification$aliases$xa[c("x", "xa")]
@@ -1605,6 +1913,40 @@ test_that("predictions on data that break a pinned dependence warn", {
   expect_no_warning(predict(f, newdata = d))
   expect_warning(predict(f, newdata = data.frame(id = 1L, alt = 1:4, x = 0, w = 0)), class = cls,
                  "pinned ASC_4 at 0")
+})
+
+test_that("a welfare change from data that move a pinned dependence's level warns", {
+  # xa = x + age, xa pinned: along the alias every situation's utilities
+  # move together, by the situation's age, which the choices do not see; a
+  # welfare change between data with the same ages is determined, one with
+  # other ages is not
+  cls <- "choicer_unidentified_specification"
+  d <- id_b1()
+  f <- suppressWarnings(id_fit(prepare_mxl_data(d, "id", "alt", "choice", c("price", "x", "xa"), "w")),
+                        classes = cls)
+  expect_identical(names(f$pinned), "xa")
+  expect_no_warning(logsum(f, newdata = d))
+  expect_no_warning(consumer_surplus(f, "price", newdata = transform(d, price = price + (alt == 2L))))
+  up <- transform(d, xa = xa + 1)
+  expect_warning(consumer_surplus(f, "price", newdata = up), class = cls,
+                 "`newdata` changes, from the estimation data's, the amount that the dependence for which the fit pinned xa at 0",
+                 fixed = TRUE)
+  expect_warning(l1 <- logsum(f, newdata = up), class = cls,
+                 "so the change in logsum from the estimation data depends on the pin", fixed = TRUE)
+  # what the warning says: an equal fit of the estimation data changes otherwise
+  g <- f
+  g$coefficients[c("x", "xa")] <- coef(f)[c("x", "xa")] + 0.5 * f$identification$aliases$xa[c("x", "xa")]
+  g$identification <- NULL
+  expect_equal(predict(g, type = "shares"), predict(f, type = "shares"), tolerance = 1e-10)
+  expect_gt(abs(mean(logsum(g, newdata = up) - logsum(g)) - mean(l1 - logsum(f))), 0.1)
+  # nothing to compare with: other situations, or no data kept
+  expect_warning(logsum(f, newdata = d[d$id <= 100L, ]), class = cls,
+                 "`newdata` has another number of choice situations than the estimation data",
+                 fixed = TRUE)
+  h <- f
+  h[["data"]] <- NULL
+  expect_warning(logsum(h, newdata = d), class = cls, "the fit keeps no data (keep_data = FALSE)",
+                 fixed = TRUE)
 })
 
 test_that("conditional tastes warn where a random coefficient's mean rests on a pin", {

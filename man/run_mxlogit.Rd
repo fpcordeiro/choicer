@@ -173,8 +173,15 @@ forms:
 vector ordered exactly like \code{theta_init} (the nloptr-native form).
 An error where the preparation kept a column of
 \code{random_var_cols} that its collinearity check would have dropped
-and the bounds would then bind other random coefficients than the ones
-meant.}
+(at the end of \code{W}) and the bounds would then bind other random
+coefficients than the ones meant: where they read the same in
+\code{W}'s order as in \code{random_var_cols}', they stand. Under a
+full factor, the Cholesky factor's row of a column after those that
+keep their places has the same entries on these columns in both
+orders, and they stand where they read the same in its row of each
+order. Its other entries mean other things in the two orders (its
+diagonal, unless the columns before it are the same in both), and
+take no bound.}
 \item{Named numeric vector}{Names must be a subset of the parameter
 names (\eqn{\beta} block: column names of \code{X};
 \eqn{\mu} block: \code{Mu_<col>} (if \code{rc_mean = TRUE});
@@ -478,12 +485,11 @@ lone column of zeros with an outside option, stop the fit under
 \code{"warn"} and \code{"stop"} alike.}
 
 \item{identification_control}{List of settings of the check:
-\code{max_asc} (64, a whole number), the most constants it includes in
-its joint summary of the design, whose cost grows with the square of
-their number. Above it the constants are left out, and what they absorb
-is read from the alternatives that share choice situations. The
-dependences found are the same; only the message of a singular
-information then does not name its flat directions.}
+\code{max_asc} (64, a whole number), the most constants for which the
+message of a singular information names its flat directions (from an
+eigendecomposition of the information, whose cost grows with the cube of
+the parameters' number). The check itself reads what the constants
+absorb alternative by alternative, whatever their number.}
 }
 \value{
 A \code{choicer_mxl} object (inherits from \code{choicer_fit}).
@@ -498,9 +504,13 @@ parameter; one in which the identification check found something,
 \code{identification}: \code{pinned} (the parameters it pinned),
 \code{aliases} (for each, the changes along which the likelihood is
 flat, 1 for the pinned one: of a coefficient, of a constant and, for a
-log-normal coefficient's mean, of \eqn{\exp(\mu)}{exp(mu)}) and
-\code{undetermined} (those that rest on a log-normal coefficient's
-shape); one fitted with a \code{max_asc} other than 64,
+log-normal coefficient's mean, of \eqn{\exp(\mu)}{exp(mu)}; where
+another's would then be beyond the doubles' range, the largest is 1),
+\code{scaled} (the same directions in the columns' own units:
+\code{unit}, each parameter's power of two, \code{aliases}, the changes
+of each effect times \eqn{2^{unit}}{2^unit}, 1 for the pinned one and
+finite whatever the units, and \code{tau}, the rounding allowed) and \code{undetermined} (those that rest on a log-normal
+coefficient's shape); one fitted with a \code{max_asc} other than 64,
 \code{identification_control}. \code{logLik()}'s degrees of freedom,
 and AIC and BIC, count the parameters estimated, not those pinned;
 \code{coef()} and \code{n_params} keep them all. The variance is
@@ -918,7 +928,23 @@ of alternatives shares no choice situation with the rest, directly or
 through others, so that its constants have no common level with theirs.
 Along it the likelihood is exactly flat, whatever the draws, and any
 value of one of its parameters gives the same maximum if the others can
-absorb it. So under \code{"warn"} the fit pins one at 0 and warns (class
+absorb it. A dependence is exact where rounding can account for it:
+with each column scaled by a power of two to at most 1 in magnitude, the
+combination's differences within every situation are within 64 units of
+the doubles' rounding (\eqn{2^{-52}}{2^-52}) of the values that they come
+from (more with many columns). So is a column alone: \code{1e15 + k},
+for \code{k} from 0 to 3, varies within situations by 3e-15 of its
+values, and is pinned as if it took one value there; centered
+(\code{x - 1e15}), it keeps its variation. One whose differences are
+larger, but
+below 1e-7 of the columns' own variation (\code{x} and \code{x + age +
+  1e-9 * z}, say), is a near dependence: the likelihood determines it,
+through that small variation alone. The fit pins nothing for it and
+warns (class \code{choicer_near_dependence}) under \code{"warn"} and
+\code{"stop"} alike: expect large standard errors and a slow fit.
+
+Under \code{"warn"} the fit pins one parameter of an exact dependence at
+0 and warns (class
 \code{choicer_unidentified_specification}), naming what absorbs its
 effect; it reports it as \code{lm()} reports an aliased coefficient:
 estimate 0, standard error \code{NA}, marked \code{"pinned"} by
@@ -956,7 +982,12 @@ probabilities do not depend on the pin in the estimation data. In other
 data the dependence may not hold: changing a product characteristic whose
 effect is in the constants then predicts no change, whatever its effect,
 and \code{predict()}, \code{\link{logsum}} and
-\code{consumer_surplus()} warn.
+\code{consumer_surplus()} warn. Without an outside option the direction
+also moves all of a situation's utilities by one amount (with \code{x +
+  age}, \code{age} times the pin's move), which the choices do not
+determine: \code{logsum()} and \code{consumer_surplus()} warn where
+\code{newdata} changes it, since a welfare change from the estimation
+data then depends on the pin.
 \item A spread dependence: a combination of the covariance's entries
 that no unit reveals, such as the correlation of two random coefficients
 whose columns never vary within the same choice situation of a
@@ -973,6 +1004,9 @@ stops before the draws, naming the combination of
 covariance: to leave a column out of \code{random_var_cols}, to use a
 diagonal Cholesky factor, or to pin entries of the factor with
 \code{lower} and \code{upper}. A pin can also make such a dependence.
+Random coefficients on columns that are nearly collinear within every
+situation, beyond rounding as above, leave their covariance free with a
+warning (class \code{choicer_near_dependence}).
 With a diagonal entry of a full factor pinned so low that its coefficient
 has no spread of its own (an effect on utility below about 1e-7), the
 entries below it only add to the variances that their own rows already
@@ -1011,8 +1045,8 @@ that is identified reads few. One whose spread they do not identify can
 read them all, at two values of the parameters and for the changes it
 tries, before it stops: at one thread, with two or three random
 coefficients, 0.4 seconds a million units of one row (a cross-section's
-situations with one inside alternative and an outside option, say) and 1.5
-to 4 seconds a million units of two to ten rows.
+situations with one inside alternative and an outside option, say) and 1.6
+to 5 seconds a million units of two to ten rows.
 }
 
 \section{Covariates that vary within no choice situation}{

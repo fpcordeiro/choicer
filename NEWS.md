@@ -785,11 +785,21 @@ designs of their own, described where they appear.
     age`), a column with one value per alternative, which the constants absorb
     (a product characteristic in a cross-section of markets), or a group of
     alternatives that shares no choice situation with the rest. Along it the
-    likelihood is exactly flat, whatever the draws. The fit sets one of its
-    parameters to 0 and warns (class `choicer_unidentified_specification`),
-    saying what absorbs its effect, and reports it as `lm()` reports an
-    aliased coefficient: estimate 0, standard error NA, marked "pinned" by
-    `summary()`. The fit is that of the model without the parameter: in our
+    likelihood is exactly flat, whatever the draws. It counts as exact where
+    rounding can account for it: with each column scaled by a power of two
+    to at most 1, the combination's differences within every situation are
+    within 64 units of 2^-52 of the values that they come from. So is a
+    column alone: `1e15 + k`, for `k` from 0 to 3, varies within situations
+    by 3e-15 of its values and is pinned as if it took one value there
+    (centered, it keeps its variation). One whose
+    differences are larger, but below 1e-7 of the columns' own variation, is
+    a near dependence, which the likelihood determines through that small
+    variation alone: the fit pins nothing for it and warns (class
+    `choicer_near_dependence`), under `"warn"` and `"stop"` alike. The fit
+    sets one of an exact dependence's parameters to 0 and warns (class
+    `choicer_unidentified_specification`), saying what absorbs its effect,
+    and reports it as `lm()` reports an aliased coefficient: estimate 0,
+    standard error NA, marked "pinned" by `summary()`. The fit is that of the model without the parameter: in our
     tests the estimates agree to the optimizer's tolerance, and at a common
     estimate the standard errors agree to 1e-15 under every `se_method`. It
     pins a random coefficient's mean before a fixed coefficient, a fixed
@@ -818,6 +828,9 @@ designs of their own, described where they appear.
     the changes that identify the covariance, each tried on the design: to
     leave a column out of `random_var_cols`, to use a diagonal Cholesky
     factor, or to pin entries of the factor with `lower` and `upper`.
+    Random coefficients on columns that are nearly collinear within every
+    situation, beyond rounding, leave their covariance free with a warning
+    of the same class `choicer_near_dependence`.
   - **With an outside option, a lone column of zeros stops the fit**: it
     enters no utility, whatever its coefficient's distribution.
   - **What only a log-normal coefficient's shape can identify passes, with a
@@ -835,10 +848,13 @@ designs of their own, described where they appear.
   differences, not that the choice probabilities move with it, or how
   precisely the data tell ("Identification" in the help has an example).
   `identification = "stop"` makes a location dependence an error too, and
-  `identification = "none"` skips the check. `identification_control =
-  list(max_asc = )` (64) caps the constants the check includes in its joint
-  summary of the design; above the cap it reads what they absorb from the
-  alternatives that share choice situations, and finds the same dependences.
+  `identification = "none"` skips the check. The check reads what the
+  constants absorb alternative by alternative, along the choice situations
+  that link them, whatever their number, and settles a group of alternatives
+  that shares no situation with the rest together with the columns, so that
+  the bounds on its constants and on the columns are weighed together.
+  `identification_control = list(max_asc = )` (64) caps the constants for
+  which a singular information's message names its flat directions.
 
   A fit the check flags records it in `fit$identification`, with the direction
   each pin removes in `aliases`. None of the coefficients such a direction
@@ -849,9 +865,20 @@ designs of their own, described where they appear.
   of new data that break the dependence do, such as a counterfactual that
   changes a product characteristic whose effect is in the constants and would
   predict no change: `predict()`, `logsum()` and `consumer_surplus()` warn
-  there. `blp()` says whose effects its constants include.
-  `diversion_ratios()`, from which a fixed coefficient cancels, do not depend
-  on the pin, and no longer return zeros for a fixed coefficient that is 0.
+  there, and say how far the data break the dependence. It must hold to the
+  rounding that the check allowed it: a finite difference breaks it, and so
+  do the estimation data stored with fewer digits. Without an outside option the direction also moves all of a
+  situation's utilities by one amount, which the choices do not determine
+  (with `x + age`, `age` times the pin's move): `logsum()` and
+  `consumer_surplus()` warn where `newdata` changes it, since a welfare
+  change from the estimation data then depends on the pin. `blp()` says
+  whose effects its constants include. `diversion_ratios()`, from which a
+  fixed coefficient cancels, do not depend on the pin: for a coefficient
+  that the check pinned at 0 they are their limit as it goes to 0, with a
+  message. For a fixed coefficient that the caller's bounds fix at 0, or that
+  is estimated at 0, a change in the variable moves no shares, and the ratios
+  off the diagonal, 0 / 0, are now NaN, with a warning (class
+  `choicer_undefined_ratios`), where they were 0.
 
   Of the 762 mixed logit fits in the package's tests, the 749 that the check
   does not flag and that have no pins are unchanged, bit for bit, as are its
@@ -859,22 +886,24 @@ designs of their own, described where they appear.
   preparation and fit that both versions ran; the check flagged four fits, all
   in tests of unidentified models.
 
-  The check costs about what the preparation costs: at one thread, 0.6 s for a
+  The check costs less than the preparation: at one thread, 0.4 s for a
   cross-section of a million choice situations of five alternatives (three
   fixed and two random coefficients, four constants), whose preparation took
-  0.7 to 0.8 s, and 0.4 to 0.5 s for a panel of 200,000 decision makers with
-  five situations each, whose preparation took 1.2 s, with a diagonal Cholesky
-  factor or a full one. With 499 constants, left out of the joint summary, it
-  took 0.04 s, and with them in it 38 s. When the spread is identified the
-  walk stops early (in the package's tests, always within its first 64 units);
+  0.7 to 0.8 s, and 0.2 s for a panel of 200,000 decision makers with five
+  situations each, whose preparation took 1.2 s, with a diagonal Cholesky
+  factor or a full one. With 499 constants it took 0.05 s on 100,000
+  situations and 0.4 s on a million. When the spread is identified the walk
+  stops early (in the package's tests, always within its first 64 units);
   when it is not, it can read every unit, more than once, before the fit
-  stops: 0.4 s a million units of one row and 1.5 to 4 s a million of two to
-  ten rows, with two or three random coefficients. With 64 random coefficients
-  the check took 0.003 s under a diagonal factor and 4 to 5 s under a full
-  one, which has 2,080 parameters. Beyond the design, it holds about one
-  chunk's temporaries, which from 2^22 rows it collects as it goes: 0.08 GB
-  with 53 columns, at 5 and 10 million rows, and 0.3 GB where the walk read
-  all of 6 or 12 million rows.
+  stops: 0.4 s a million units of one row and 1.6 to 5 s a million of two to
+  ten rows, with two or three random coefficients. With 64 random
+  coefficients the check took 0.004 s under a diagonal factor and 4 s under a
+  full one, which has 2,080 parameters. Beyond the design, the fit holds the
+  check's temporaries of a few chunks, which from 2^22 rows it collects as it
+  goes: 0.14 to 0.2 GB with 53 columns at 5 to 40 million rows, and 0.25 to
+  0.28 GB where the walk read all of 6 or 12 million rows. The collections
+  are paced by time, so with other work on the machine these vary (up to
+  0.47 GB).
 - **Parameters pinned by `lower == upper` are known in the variance, and not
   counted as estimated**, the identification check's and the caller's alike. A
   fit records them in `fit$pinned` and inverts the information of the free

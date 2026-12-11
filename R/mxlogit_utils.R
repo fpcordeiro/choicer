@@ -592,8 +592,15 @@
 #'       vector ordered exactly like \code{theta_init} (the nloptr-native form).
 #'       An error where the preparation kept a column of
 #'       \code{random_var_cols} that its collinearity check would have dropped
-#'       and the bounds would then bind other random coefficients than the ones
-#'       meant.}
+#'       (at the end of \code{W}) and the bounds would then bind other random
+#'       coefficients than the ones meant: where they read the same in
+#'       \code{W}'s order as in \code{random_var_cols}', they stand. Under a
+#'       full factor, the Cholesky factor's row of a column after those that
+#'       keep their places has the same entries on these columns in both
+#'       orders, and they stand where they read the same in its row of each
+#'       order. Its other entries mean other things in the two orders (its
+#'       diagonal, unless the columns before it are the same in both), and
+#'       take no bound.}
 #'     \item{Named numeric vector}{Names must be a subset of the parameter
 #'       names (\eqn{\beta} block: column names of \code{X};
 #'       \eqn{\mu} block: \code{Mu_<col>} (if \code{rc_mean = TRUE});
@@ -874,12 +881,11 @@
 #'   lone column of zeros with an outside option, stop the fit under
 #'   \code{"warn"} and \code{"stop"} alike.
 #' @param identification_control List of settings of the check:
-#'   \code{max_asc} (64, a whole number), the most constants it includes in
-#'   its joint summary of the design, whose cost grows with the square of
-#'   their number. Above it the constants are left out, and what they absorb
-#'   is read from the alternatives that share choice situations. The
-#'   dependences found are the same; only the message of a singular
-#'   information then does not name its flat directions.
+#'   \code{max_asc} (64, a whole number), the most constants for which the
+#'   message of a singular information names its flat directions (from an
+#'   eigendecomposition of the information, whose cost grows with the cube of
+#'   the parameters' number). The check itself reads what the constants
+#'   absorb alternative by alternative, whatever their number.
 #' @section Newton phase (polish):
 #' The polish does not change the estimator. From wherever the optimizer
 #' stopped (at its tolerance or at \code{maxeval}), it finishes the climb to
@@ -1139,7 +1145,23 @@
 #'   through others, so that its constants have no common level with theirs.
 #'   Along it the likelihood is exactly flat, whatever the draws, and any
 #'   value of one of its parameters gives the same maximum if the others can
-#'   absorb it. So under \code{"warn"} the fit pins one at 0 and warns (class
+#'   absorb it. A dependence is exact where rounding can account for it:
+#'   with each column scaled by a power of two to at most 1 in magnitude, the
+#'   combination's differences within every situation are within 64 units of
+#'   the doubles' rounding (\eqn{2^{-52}}{2^-52}) of the values that they come
+#'   from (more with many columns). So is a column alone: \code{1e15 + k},
+#'   for \code{k} from 0 to 3, varies within situations by 3e-15 of its
+#'   values, and is pinned as if it took one value there; centered
+#'   (\code{x - 1e15}), it keeps its variation. One whose differences are
+#'   larger, but
+#'   below 1e-7 of the columns' own variation (\code{x} and \code{x + age +
+#'   1e-9 * z}, say), is a near dependence: the likelihood determines it,
+#'   through that small variation alone. The fit pins nothing for it and
+#'   warns (class \code{choicer_near_dependence}) under \code{"warn"} and
+#'   \code{"stop"} alike: expect large standard errors and a slow fit.
+#'
+#'   Under \code{"warn"} the fit pins one parameter of an exact dependence at
+#'   0 and warns (class
 #'   \code{choicer_unidentified_specification}), naming what absorbs its
 #'   effect; it reports it as \code{lm()} reports an aliased coefficient:
 #'   estimate 0, standard error \code{NA}, marked \code{"pinned"} by
@@ -1177,7 +1199,12 @@
 #'   data the dependence may not hold: changing a product characteristic whose
 #'   effect is in the constants then predicts no change, whatever its effect,
 #'   and \code{predict()}, \code{\link{logsum}} and
-#'   \code{consumer_surplus()} warn.
+#'   \code{consumer_surplus()} warn. Without an outside option the direction
+#'   also moves all of a situation's utilities by one amount (with \code{x +
+#'   age}, \code{age} times the pin's move), which the choices do not
+#'   determine: \code{logsum()} and \code{consumer_surplus()} warn where
+#'   \code{newdata} changes it, since a welfare change from the estimation
+#'   data then depends on the pin.
 #'   \item A spread dependence: a combination of the covariance's entries
 #'   that no unit reveals, such as the correlation of two random coefficients
 #'   whose columns never vary within the same choice situation of a
@@ -1194,6 +1221,9 @@
 #'   covariance: to leave a column out of \code{random_var_cols}, to use a
 #'   diagonal Cholesky factor, or to pin entries of the factor with
 #'   \code{lower} and \code{upper}. A pin can also make such a dependence.
+#'   Random coefficients on columns that are nearly collinear within every
+#'   situation, beyond rounding as above, leave their covariance free with a
+#'   warning (class \code{choicer_near_dependence}).
 #'   With a diagonal entry of a full factor pinned so low that its coefficient
 #'   has no spread of its own (an effect on utility below about 1e-7), the
 #'   entries below it only add to the variances that their own rows already
@@ -1232,8 +1262,8 @@
 #' read them all, at two values of the parameters and for the changes it
 #' tries, before it stops: at one thread, with two or three random
 #' coefficients, 0.4 seconds a million units of one row (a cross-section's
-#' situations with one inside alternative and an outside option, say) and 1.5
-#' to 4 seconds a million units of two to ten rows.
+#' situations with one inside alternative and an outside option, say) and 1.6
+#' to 5 seconds a million units of two to ten rows.
 #' @returns A \code{choicer_mxl} object (inherits from \code{choicer_fit}).
 #'   Standard S3 methods available: \code{summary()}, \code{coef()},
 #'   \code{vcov()}, \code{logLik()}, \code{AIC()}, \code{BIC()},
@@ -1246,9 +1276,13 @@
 #'   \code{identification}: \code{pinned} (the parameters it pinned),
 #'   \code{aliases} (for each, the changes along which the likelihood is
 #'   flat, 1 for the pinned one: of a coefficient, of a constant and, for a
-#'   log-normal coefficient's mean, of \eqn{\exp(\mu)}{exp(mu)}) and
-#'   \code{undetermined} (those that rest on a log-normal coefficient's
-#'   shape); one fitted with a \code{max_asc} other than 64,
+#'   log-normal coefficient's mean, of \eqn{\exp(\mu)}{exp(mu)}; where
+#'   another's would then be beyond the doubles' range, the largest is 1),
+#'   \code{scaled} (the same directions in the columns' own units:
+#'   \code{unit}, each parameter's power of two, \code{aliases}, the changes
+#'   of each effect times \eqn{2^{unit}}{2^unit}, 1 for the pinned one and
+#'   finite whatever the units, and \code{tau}, the rounding allowed) and \code{undetermined} (those that rest on a log-normal
+#'   coefficient's shape); one fitted with a \code{max_asc} other than 64,
 #'   \code{identification_control}. \code{logLik()}'s degrees of freedom,
 #'   and AIC and BIC, count the parameters estimated, not those pinned;
 #'   \code{coef()} and \code{n_params} keep them all. The variance is
@@ -1774,12 +1808,35 @@ run_mxlogit <- function(
   lower <- .normalize_bound(lower, param_names, -Inf, "lower")
   upper <- .normalize_bound(upper, param_names,  Inf, "upper")
   if (w_moved || w_swapped) {
-    blocks <- list(param_map$mu, .mxl_diag_idx(param_map, K_w, rc_correlation))
-    blocks[[3L]] <- setdiff(param_map$sigma, blocks[[2L]])
-    # clear: no bound where the columns changed, one for all where they moved
+    # clear: where the columns changed, no bound; where they moved, the same
+    # bounds in W's order as in the caller's. W's k-th column is the r[k]-th
+    # of random_var_cols' kept, so an entry per column reads the same where
+    # b[r] is b. Under a full factor, row k's entry on column j depends on the
+    # first j columns, in their order, and its diagonal on the set of the
+    # columns before row k. So the rows of the m leading columns that keep
+    # their places are the same in both orders; a later row's entries on
+    # these m columns are too, in W's row k and the caller's row r[k], and
+    # read the same where the bounds there are the same; its diagonal is
+    # where the columns before it are the same set in both orders; any other
+    # entry means another thing in each order, and takes no bound.
+    r <- rank(w_kept)
+    diag_at <- .mxl_diag_idx(param_map, K_w, rc_correlation)
+    same <- function(b, i) !length(i) || all(b[i] == b[i][r])
     clear <- function(b) {
-      if (w_swapped) return(all(is.infinite(b[unlist(blocks)])))
-      all(vapply(blocks, function(i) length(unique(b[i])) < 2L, NA))
+      if (w_swapped) return(all(is.infinite(b[c(param_map$mu, param_map$sigma)])))
+      if (!same(b, param_map$mu)) return(FALSE)
+      if (!rc_correlation) return(same(b, diag_at))
+      at <- function(i, j) param_map$sigma[i * (i - 1L) / 2L + j]
+      m <- match(FALSE, r == seq_along(r), nomatch = length(r) + 1L) - 1L
+      for (k in seq_len(K_w)[seq_len(K_w) > m]) {
+        lead <- seq_len(m)
+        others <- setdiff(seq_len(k - 1L), lead)
+        if (!(r[k] == k && all(r[seq_len(k - 1L)] < k))) others <- c(others, k)
+        if (!all(b[at(k, lead)] == b[at(r[k], lead)]) || !all(is.infinite(b[at(k, others)]))) {
+          return(FALSE)
+        }
+      }
+      TRUE
     }
     if (!all(vapply(list(lower = lower, upper = upper)[by_position], clear, NA))) {
       stop("Unnamed `lower` and `upper` are ambiguous: ", w_text$what, ", so the ",
@@ -1873,9 +1930,7 @@ run_mxlogit <- function(
       .mxl_layout_ok(input_data, J - isTRUE(input_data$include_outside_option), n_asc)) {
     ident <- .mxl_ident_respond(
       .mxl_identification(input_data, rc_dist, rc_mean, lower, upper,
-                          param_names, param_map,
-                          max_asc = identification_control$max_asc,
-                          solved = profile || blp),
+                          param_names, param_map, solved = profile || blp),
       identification, concentrate_out_asc,
       units = if (is.null(input_data$Ti)) "choice situation" else "decision maker")
     if (length(ident$pins)) {
@@ -1884,9 +1939,9 @@ run_mxlogit <- function(
       # a start, or the point of a custom optimizer that ignores the bounds,
       # moves to the pins along the flat directions, which leaves its
       # utilities as they are
-      aliases <- ident$record$aliases
+      scaled <- ident$record$scaled
       shifts <- param_map$mu[rc_dist %in% 1L]
-      to_pins <- function(theta) .mxl_to_pins(theta, aliases, param_names, shifts)
+      to_pins <- function(theta) .mxl_to_pins(theta, scaled, param_names, shifts)
       if (is.numeric(theta_init) && length(theta_init) == n_params &&
           all(is.finite(theta_init))) {
         theta_init <- to_pins(theta_init)

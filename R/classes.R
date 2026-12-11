@@ -116,8 +116,9 @@ new_choicer_mnl <- function(call, coefficients, loglik,
 #'   variance is the free block's (`.free_params()`). A fit without pins has
 #'   no such field.
 #' @param identification The identification check's record, on fits it
-#'   flagged: `pinned` (its pins) and `undetermined` (parameters that only
-#'   the log-normal distribution's shape determines).
+#'   flagged: `pinned` (its pins), `aliases` and `scaled` (the directions
+#'   they remove, natural and in the columns' own units) and `undetermined`
+#'   (parameters that only the log-normal distribution's shape determines).
 #' @param identification_control The check's settings, kept where they
 #'   differ from the defaults.
 #' @returns A choicer_mxl object (S3 class)

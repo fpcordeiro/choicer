@@ -65,6 +65,17 @@ between scenarios (e.g. via \code{newdata}) are meaningful, choice situation
 by choice situation: without an outside option the choices say nothing of
 an amount that a situation adds to all of its alternatives' utilities, and
 a level includes whatever the fit's normalizations put there.
+
+A mixed logit's identification check can add such an amount: along a
+pinned coefficient's flat direction (\code{fit$identification$aliases},
+see Identification in \code{\link{run_mxlogit}}), as with \code{xa = x +
+age}, the utilities of a situation move together, by the alias's value in
+it (\code{age} times the pinned coefficient's move). A change between
+scenarios is determined where that value is the same in both: with
+\code{newdata}, the mixed logit methods compare it with the estimation
+data's, situation by situation in order, and warn where it differs (or,
+without the fit's data or with another number of situations, where a
+column's alias gives it a value at all).
 }
 \section{Methods (by class)}{
 \itemize{
