@@ -367,10 +367,12 @@ test_that("summary() of a mixed logit without a variance shows the covariance", 
   # A singular information (x2 duplicates x1, so the fixed coefficient and
   # the random coefficient's mean are not separately identified) leaves vcov
   # NULL, as a failed variance step does. summary() reported the Cholesky
-  # parameters themselves under the Sigma labels; it now reports Sigma.
+  # parameters themselves under the Sigma labels; it now reports Sigma. The
+  # identification check would pin Mu_x2 at 0 (test-mxl-identification.R):
+  # without it, the information is singular.
   dt <- vf_data()
   dt[, x2 := x1]
-  fit <- suppressMessages(vf_fit("mxl", dt))
+  fit <- suppressMessages(vf_fit("mxl", dt, identification = "none"))
   expect_null(fit$vcov)
   expect_false("variance_error" %in% names(fit))
   s <- suppressMessages(summary(fit, gof = FALSE))

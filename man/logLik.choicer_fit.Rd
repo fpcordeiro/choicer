@@ -12,7 +12,10 @@
 \item{...}{Additional arguments (ignored).}
 }
 \value{
-A logLik object with df and nobs attributes.
+A logLik object with df and nobs attributes. \code{df} is the number of
+parameters estimated: a mixed logit's parameters pinned by
+\code{lower == upper}, by the caller or by the identification check (see
+\code{run_mxlogit()}), are not counted.
 }
 \description{
 Returns a logLik object, which enables AIC() and BIC() automatically.

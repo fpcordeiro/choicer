@@ -124,7 +124,12 @@ and recompute the mean CS) are a practical alternative.
 
 The price variable must have a \emph{fixed} coefficient. For mixed logit a
 random price coefficient is rejected (as in \code{\link{wtp}}): with a
-random denominator \eqn{1/(-\alpha)} generally has no finite moments.
+random denominator \eqn{1/(-\alpha)} generally has no finite moments. So is
+a price coefficient that the data identify only jointly with others'
+(\code{fit$identification$aliases}, see Identification in
+\code{\link{run_mxlogit}}): its value is a normalization's. Changes in
+surplus from \code{newdata} are checked against the pins as in
+\code{\link{logsum}}.
 }
 \section{Methods (by class)}{
 \itemize{

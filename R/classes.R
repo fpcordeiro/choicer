@@ -111,6 +111,16 @@ new_choicer_mnl <- function(call, coefficients, loglik,
 #'   (`.blp_resolve_targets()`'s list), which select the share-constrained
 #'   estimator's variance; NULL otherwise, and then the fit has no such
 #'   field.
+#' @param pinned The positions of the parameters pinned by `lower ==
+#'   upper` (the identification check's and the caller's), named; its
+#'   variance is the free block's (`.free_params()`). A fit without pins has
+#'   no such field.
+#' @param identification The identification check's record, on fits it
+#'   flagged: `pinned` (its pins), `aliases` and `scaled` (the directions
+#'   they remove, natural and in the columns' own units) and `undetermined`
+#'   (parameters that only the log-normal distribution's shape determines).
+#' @param identification_control The check's settings, kept where they
+#'   differ from the defaults.
 #' @returns A choicer_mxl object (S3 class)
 #' @noRd
 new_choicer_mxl <- function(call, coefficients, loglik,
@@ -128,7 +138,9 @@ new_choicer_mxl <- function(call, coefficients, loglik,
                             choice_sampling = NULL,
                             n_persons = NULL,
                             param_scale = NULL, param_shift = NULL,
-                            share_targets = NULL) {
+                            share_targets = NULL, pinned = NULL,
+                            identification = NULL,
+                            identification_control = NULL) {
   obj <- structure(
     list(
       call = call,
@@ -164,8 +176,14 @@ new_choicer_mxl <- function(call, coefficients, loglik,
     ),
     class = c("choicer_mxl", "choicer_fit")
   )
-  # concentrate_out_asc = "blp" only, so that other fits keep their fields
+  # concentrate_out_asc = "blp" only, so that other fits keep their fields;
+  # likewise the pins, the check's record and its settings
   if (!is.null(share_targets)) obj$share_targets <- share_targets
+  if (length(pinned)) obj$pinned <- pinned
+  if (!is.null(identification)) obj$identification <- identification
+  if (!is.null(identification_control)) {
+    obj$identification_control <- identification_control
+  }
   obj
 }
 
@@ -415,7 +433,8 @@ ensure_vcov <- function(object) {
     # concentrate_out_asc = "blp": the share-constrained estimator's
     .assemble_score_vcov(object, type = se_method)
   } else {
-    invert_hessian(compute_hessian(object))
+    free <- .free_params(object)
+    invert_hessian(compute_hessian(object), free, .mxl_flat_info(object, free))
   }
 
   # Named before the fit holds it: naming a matrix that two objects share
@@ -1759,12 +1778,29 @@ compute_hessian <- function(object) {
 #' equilibrated, it inverts as accurately as its well-scaled equivalent
 #' instead of losing digits or failing as computationally singular.
 #'
+#' With `free` (a fit with pins: `.free_params()`), only the free
+#' parameters' block is inverted: a parameter pinned by `lower == upper` is
+#' known, and its rows and columns of the result are NA, as are its standard
+#' errors. Where the inversion fails as singular, `flat`
+#' (`.mxl_flat_info()`) names the matrix's flat directions in the message
+#' (`.flat_directions_text()`).
+#'
 #' @param hess Observed information matrix (negated Hessian or BHHH/OPG).
+#' @param free The free parameters' positions, or NULL for all.
+#' @param flat NULL, or what naming the flat directions needs.
 #' @returns List with vcov (matrix, or NULL for a singular matrix) and se
 #'   (numeric vector). Errors other than singularity (an allocation that
 #'   fails, say) are passed on.
 #' @noRd
-invert_hessian <- function(hess) {
+invert_hessian <- function(hess, free = NULL, flat = NULL) {
+  if (!is.null(free)) {
+    p <- nrow(hess)
+    if (!length(free)) {
+      return(list(vcov = matrix(NA_real_, p, p), se = rep(NA_real_, p)))
+    }
+    return(.embed_free(invert_hessian(hess[free, free, drop = FALSE], flat = flat),
+                       free, p))
+  }
   p_len <- nrow(hess)
   vcov_mat <- NULL
   se <- rep(NA_real_, p_len)
@@ -1777,7 +1813,8 @@ invert_hessian <- function(hess) {
     # allocation that fails, say) is the caller's
     if (!grepl("singular", conditionMessage(e), fixed = TRUE)) stop(e)
     singular_flag <<- TRUE
-    message("Error inverting information matrix (likely singular): ", e$message)
+    message("Error inverting information matrix (likely singular): ", e$message,
+            .flat_directions_text(hess, flat))
   })
 
   if (!singular_flag && !is.null(vcov_mat)) {
@@ -1812,10 +1849,21 @@ invert_hessian <- function(hess) {
 #'
 #' @param A Bread matrix (observed information; weighted negated Hessian).
 #' @param B Meat matrix (weighted outer product of per-individual scores).
+#' @param free,flat As `invert_hessian()` takes them: the free parameters'
+#'   blocks of both matrices, and the bread's flat directions.
 #' @returns List with \code{vcov} (matrix, or NULL for a singular bread) and
 #'   \code{se} (numeric). Errors other than singularity are passed on.
 #' @noRd
-.sandwich_combine <- function(A, B) {
+.sandwich_combine <- function(A, B, free = NULL, flat = NULL) {
+  if (!is.null(free)) {
+    p <- nrow(A)
+    if (!length(free)) {
+      return(list(vcov = matrix(NA_real_, p, p), se = rep(NA_real_, p)))
+    }
+    return(.embed_free(.sandwich_combine(A[free, free, drop = FALSE],
+                                         B[free, free, drop = FALSE], flat = flat),
+                       free, p))
+  }
   p_len <- nrow(A)
   vcov_mat <- NULL
   se <- rep(NA_real_, p_len)
@@ -1828,7 +1876,7 @@ invert_hessian <- function(hess) {
     if (!grepl("singular", conditionMessage(e), fixed = TRUE)) stop(e)
     singular_flag <<- TRUE
     message("Error inverting information (bread) matrix (likely singular): ",
-            e$message)
+            e$message, .flat_directions_text(A, flat))
   })
 
   if (!singular_flag && !is.null(vcov_mat)) {
@@ -2419,10 +2467,15 @@ compute_scores <- function(object) {
     return(.blp_fit_vcov(object, type, cluster, gp, what))
   }
 
+  # A mixed logit with pins: the free parameters' blocks (.free_params())
+  free <- .free_params(object)
+  flat <- .mxl_flat_info(object, free)
   if (identical(type, "hessian")) {
-    return(invert_hessian(bread %||% .compute_bread(object, gp)))
+    return(invert_hessian(bread %||% .compute_bread(object, gp), free, flat))
   }
-  if (identical(type, "bhhh") && !is.null(bhhh)) return(invert_hessian(bhhh))
+  if (identical(type, "bhhh") && !is.null(bhhh)) {
+    return(invert_hessian(bhhh, free, flat))
+  }
 
   # Scores, weights and cluster labels are per likelihood unit: choice
   # situations, or decision makers for a panel mixed logit.
@@ -2441,8 +2494,8 @@ compute_scores <- function(object) {
       gp <- .mxl_gen_params(object$draws_info, N = length(.unit_first(d)))
     }
     B <- .mxl_score_meat(object, gp, type, cluster)
-    if (identical(type, "bhhh")) return(invert_hessian(B))
-    return(.sandwich_combine(bread %||% .compute_bread(object, gp), B))
+    if (identical(type, "bhhh")) return(invert_hessian(B, free, flat))
+    return(.sandwich_combine(bread %||% .compute_bread(object, gp), B, free, flat))
   }
 
   # The multinomial and nested logits' meats come from their kernels too,

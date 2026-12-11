@@ -19,7 +19,11 @@ coefficient (is in W), \code{FALSE} if fixed (in X). Default \code{FALSE}.}
 \item{...}{Additional arguments (ignored).}
 }
 \value{
-A J x J elasticity matrix with alternative labels.
+A J x J elasticity matrix with alternative labels. Where the
+data identify the variable's coefficient only jointly with others'
+(\code{fit$identification$aliases}, see Identification in
+\code{\link{run_mxlogit}}), the elasticities are those of the pinned fit,
+one of many that fit the choices alike, and a warning says so.
 }
 \description{
 Elasticities for mixed logit model

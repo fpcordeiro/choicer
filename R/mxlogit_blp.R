@@ -22,6 +22,8 @@
 #'   X    = It^{-1} (Omega_12 + R Omega_cc) C_d^{-1}
 #'   V_cd = V_c D' - X
 #'   V_d  = D V_c D' - D X - X' D' + C_d^{-1} Omega_cc C_d^{-1}.
+#' Where every continuous parameter is pinned, theta_c is empty and V_d its
+#' last term: the share equations' alone.
 #' D's own sampling error does not enter to first order: it multiplies the
 #' constants' score, whose mean is zero at the truth. Omega by type:
 #' * `"hessian"` and `"bhhh"`, under the model with the weights as
@@ -124,10 +126,12 @@
   }
   if (!is.null(tg[["vcov"]])) Occ <- Occ + tg[["vcov"]] * tcrossprod(tg[["W"]])
 
-  Iti <- tryCatch(equilibrated_inverse(It, .jacobi_scale(It)), error = function(e) {
-    if (!grepl("singular", conditionMessage(e), fixed = TRUE)) stop(e)
-    NULL
-  })
+  Iti <- if (n_c == 0L) It else {  # LAPACK takes no 0 x 0 matrix
+    tryCatch(equilibrated_inverse(It, .jacobi_scale(It)), error = function(e) {
+      if (!grepl("singular", conditionMessage(e), fixed = TRUE)) stop(e)
+      NULL
+    })
+  }
   if (is.null(Iti)) {
     return(fail("the information along the share constraint is singular.", It))
   }
@@ -761,7 +765,9 @@
 #' @param type One of `"hessian"`, `"bhhh"`, `"robust"`, `"cluster"`.
 #' @param cluster,what As `.assemble_score_vcov()` takes them.
 #' @param gp Draw arguments from `.mxl_gen_params()`, or NULL.
-#' @returns `.blp_vcov()`'s list.
+#' @returns `.blp_vcov()`'s list; for a fit with pins, its `vcov` and `se`
+#'   on all the parameters, NA where pinned, and `It` on the free continuous
+#'   ones.
 #' @noRd
 .blp_fit_vcov <- function(object, type, cluster = NULL, gp = NULL,
                           what = "`cluster`") {
@@ -835,8 +841,26 @@
                                   alpha = ka$alpha,
                                   market = if (!sample) tg$unit_market)))
   }
+  D <- if (!(sample && model_based)) D
+  # A fit with pins (.free_params()): the free continuous parameters' blocks,
+  # the constants after them; the pinned rows and columns of the result NA
+  free <- .free_params(object)
+  if (!is.null(free)) {
+    fc <- intersect(free, seq_len(n_c))
+    keep <- c(fc, di)
+    info <- info[keep, keep, drop = FALSE]
+    jac$jacobian <- jac$jacobian[keep, keep, drop = FALSE]
+    if (!is.null(meat)) {
+      meat$meat <- meat$meat[keep, keep, drop = FALSE]
+      meat$A_c <- meat$A_c[fc, , drop = FALSE]
+    }
+    if (!is.null(D)) D <- D[, fc, drop = FALSE]
+    res <- .blp_vcov(info, jac, switch(type, robust = "sandwich", type), tv, meat,
+                     length(fc), D = D)
+    return(.embed_free(res, keep, n))
+  }
   .blp_vcov(info, jac, switch(type, robust = "sandwich", type), tv, meat, n_c,
-            D = if (!(sample && model_based)) D)
+            D = D)
 }
 
 #' The outer objective's Hessian of a share-matching fit, by differences
@@ -889,14 +913,17 @@
 #' Half the total gradient's squared length in a curvature of the outer
 #' objective (the variance's along the share constraint, or the differences'
 #' Hessian), over the mean weight: NA where that curvature is not positive
-#' definite (no certificate then, as for the polish's decrement).
+#' definite (no certificate then, as for the polish's decrement), and 0 where
+#' every continuous parameter is pinned: the point is then the share
+#' equations' solution.
 #'
-#' @param It The curvature.
-#' @param g_c The total gradient in theta_c (of the negated log-likelihood).
+#' @param It The curvature, on the free continuous parameters.
+#' @param g_c The total gradient in them (of the negated log-likelihood).
 #' @param w_bar The mean weight.
 #' @returns A number, or NA.
 #' @noRd
 .blp_outer_decrement <- function(It, g_c, w_bar) {
+  if (!length(g_c)) return(0)
   tryCatch({
     chol(It)
     0.5 * sum(g_c * solve(It, g_c)) / w_bar

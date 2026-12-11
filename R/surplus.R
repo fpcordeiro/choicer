@@ -101,7 +101,21 @@
 #'
 #' Logsum \emph{levels} depend on the ASC normalization (and, more generally,
 #' on any additive utility normalization), so only logsum \emph{differences}
-#' between scenarios (e.g. via \code{newdata}) are meaningful.
+#' between scenarios (e.g. via \code{newdata}) are meaningful, choice situation
+#' by choice situation: without an outside option the choices say nothing of
+#' an amount that a situation adds to all of its alternatives' utilities, and
+#' a level includes whatever the fit's normalizations put there.
+#'
+#' A mixed logit's identification check can add such an amount: along a
+#' pinned coefficient's flat direction (\code{fit$identification$aliases},
+#' see Identification in \code{\link{run_mxlogit}}), as with \code{xa = x +
+#' age}, the utilities of a situation move together, by the alias's value in
+#' it (\code{age} times the pinned coefficient's move). A change between
+#' scenarios is determined where that value is the same in both: with
+#' \code{newdata}, the mixed logit methods compare it with the estimation
+#' data's, situation by situation in order, and warn where it differs (or,
+#' without the fit's data or with another number of situations, where a
+#' column's alias gives it a value at all).
 #'
 #' @param object A fitted model object (\code{choicer_mnl}, \code{choicer_mxl},
 #'   or \code{choicer_nl}).
@@ -154,6 +168,7 @@ logsum.choicer_mnl <- function(object, newdata = NULL, ...) {
 #' @export
 logsum.choicer_mxl <- function(object, newdata = NULL, ...) {
   d <- .surplus_resolve_data(object, newdata, needs_draws = TRUE)
+  if (!is.null(newdata)) .warn_welfare_levels(object, d, "logsum")
   .logsum_mxl_core(object, d)
 }
 
@@ -375,7 +390,12 @@ logsum.choicer_nl <- function(object, newdata = NULL, ...) {
 #'
 #' The price variable must have a \emph{fixed} coefficient. For mixed logit a
 #' random price coefficient is rejected (as in \code{\link{wtp}}): with a
-#' random denominator \eqn{1/(-\alpha)} generally has no finite moments.
+#' random denominator \eqn{1/(-\alpha)} generally has no finite moments. So is
+#' a price coefficient that the data identify only jointly with others'
+#' (\code{fit$identification$aliases}, see Identification in
+#' \code{\link{run_mxlogit}}): its value is a normalization's. Changes in
+#' surplus from \code{newdata} are checked against the pins as in
+#' \code{\link{logsum}}.
 #'
 #' @param object A fitted model object (\code{choicer_mnl}, \code{choicer_mxl},
 #'   or \code{choicer_nl}).
@@ -455,10 +475,12 @@ consumer_surplus.choicer_mxl <- function(object, price_var, newdata = NULL,
          "currently estimate models in WTP space.")
   }
   price_idx <- .wtp_price_index(object, price_var)
+  .need_price(object, price_idx, "consumer surplus")
   alpha <- unname(object$coefficients[price_idx])
 
   d <- .surplus_resolve_data(object, newdata, needs_draws = TRUE,
                              weights = weights)
+  if (!is.null(newdata)) .warn_welfare_levels(object, d, "consumer surplus")
   cs <- .logsum_mxl_core(object, d) / (-alpha)
 
   # Delta-method SE for the simulated logsum is deferred; use Krinsky-Robb

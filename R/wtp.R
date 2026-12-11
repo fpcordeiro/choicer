@@ -28,10 +28,13 @@
 #' @param V Variance-covariance block: 2x2 of \code{c(num, den)} for
 #'   \code{"linear"}/\code{"logshift"}, 1x1 of \code{den} for \code{"unit"}.
 #' @param kind One of \code{"linear"}, \code{"logshift"}, \code{"unit"}.
+#' @param free For a fit with pins, which of the parameters involved are
+#'   free; a ratio whose gradient vanishes on all of them is known, with an
+#'   NA standard error. NULL otherwise.
 #' @returns List with \code{estimate} and \code{se} (NA when the variance is
 #'   unavailable or negative).
 #' @noRd
-.wtp_delta_ratio <- function(num, den, V, kind = "linear") {
+.wtp_delta_ratio <- function(num, den, V, kind = "linear", free = NULL) {
   if (kind == "unit") {
     estimate <- -1 / den
     grad <- 1 / den^2
@@ -45,6 +48,7 @@
   }
   var_g <- as.numeric(t(grad) %*% V %*% grad)
   se <- if (is.finite(var_g) && var_g >= 0) sqrt(var_g) else NA_real_
+  if (!is.null(free) && !any(grad[free] != 0)) se <- NA_real_
 
   list(estimate = estimate, se = se)
 }
@@ -163,9 +167,19 @@
 
   object <- ensure_vcov(object)
   cf <- object$coefficients
-  V <- object$vcov
+  # a parameter pinned by lower == upper is known: variance 0 here
+  V <- .vcov_pins_known(object)
+  pinned <- object[["pinned", exact = TRUE]]
   price_idx <- .wtp_price_index(object, price_var)
   theta_p <- unname(cf[price_idx])
+  # A coefficient that moves along a flat direction the identification check
+  # pinned has no value of its own, whichever of the direction's parameters
+  # the pin is: no willingness to pay divides by one, and one over an
+  # identified price is not identified either
+  .need_price(object, price_idx, "willingness to pay")
+  aliased <- vapply(rows, function(r) {
+    !is.na(r$idx) && length(.aliases_of(object, r$idx)) > 0L
+  }, NA)
 
   n <- length(rows)
   labels <- vapply(rows, function(r) r$label, character(1))
@@ -174,7 +188,7 @@
   est <- rep(NA_real_, n)
   se <- rep(NA_real_, n)
 
-  for (i in seq_len(n)) {
+  for (i in which(!aliased)) {
     r <- rows[[i]]
     par_idx <- if (r$kind == "unit") price_idx else c(r$idx, price_idx)
     Vr <- if (!is.null(V)) {
@@ -183,7 +197,8 @@
       matrix(NA_real_, length(par_idx), length(par_idx))
     }
     num <- if (r$kind == "unit") NA_real_ else unname(cf[r$idx])
-    res <- .wtp_delta_ratio(num, theta_p, Vr, kind = r$kind)
+    res <- .wtp_delta_ratio(num, theta_p, Vr, kind = r$kind,
+                            free = if (length(pinned)) !par_idx %in% pinned)
     est[i] <- res$estimate
     se[i] <- res$se
   }
@@ -201,6 +216,7 @@
   attr(out, "price_var") <- price_var
   attr(out, "level") <- level
   attr(out, "median_rows") <- labels[is_median]
+  if (any(aliased)) attr(out, "unidentified_rows") <- labels[aliased]
   class(out) <- c("choicer_wtp", "data.frame")
   out
 }
@@ -265,7 +281,13 @@
 #'   \code{CI_lower}, \code{CI_upper}. Attributes \code{price_var} and
 #'   \code{level} record the inputs; \code{median_rows} lists rows that are
 #'   median (rather than mean) WTP. Standard errors are NA when the
-#'   variance-covariance matrix is unavailable.
+#'   variance-covariance matrix is unavailable. Where \code{run_mxlogit()}'s
+#'   identification check pinned a coefficient that the data identify only
+#'   jointly with others' (\code{fit$identification$aliases}), none of them
+#'   has a value of its own, the pinned one or the others: a row of any of
+#'   them is NA (\code{unidentified_rows} lists these rows), and as the price
+#'   any of them is an error. A model without the redundant column reports
+#'   the ratio that its exclusion identifies.
 #' @examples
 #' \donttest{
 #' library(data.table)
@@ -336,6 +358,11 @@ print.choicer_wtp <- function(x, digits = 4, ...) {
   if (length(median_rows) > 0) {
     cat("Note: median WTP (log-normal random coefficient): ",
         paste(median_rows, collapse = ", "), "\n", sep = "")
+  }
+  unidentified <- attr(x, "unidentified_rows")
+  if (length(unidentified) > 0) {
+    cat("Note: not identified on its own (see fit$identification$aliases): ",
+        paste(unidentified, collapse = ", "), "\n", sep = "")
   }
   rc_note <- attr(x, "rc_note")
   if (!is.null(rc_note)) {

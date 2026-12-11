@@ -22,7 +22,7 @@ or \code{choicer_nl}).}
 A \code{choicer_gof} object: a list with \code{loglik},
 \code{loglik_null}, \code{null}, \code{mcfadden_r2},
 \code{mcfadden_r2_adj}, \code{hit_rate}, \code{nobs}, and
-\code{n_params}.
+\code{n_params} (the number of parameters estimated).
 }
 \description{
 Computes McFadden's pseudo R-squared (plain and adjusted) and the in-sample
@@ -32,7 +32,7 @@ hit rate for a fitted model.
 Two null models are available for the pseudo R-squared
 \eqn{R^2 = 1 - LL / LL_0} (adjusted:
 \eqn{R^2_{adj} = 1 - (LL - K) / LL_0} with \eqn{K} the number of estimated
-parameters):
+parameters, a mixed logit's pinned ones (\code{fit$pinned}) not counted):
 \itemize{
 \item \code{"equal_shares"} (default): every alternative in individual
 \eqn{i}'s choice set is equally likely, so
