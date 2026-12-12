@@ -365,6 +365,33 @@ hmnp_gibbs <- function(X, Z, M, choice_pos, include_outside_option, alt_of_row, 
     .Call(`_choicer_hmnp_gibbs`, X, Z, M, choice_pos, include_outside_option, alt_of_row, Ti, delta_init, theta_init, b_bar, A, nu, V, theta_bar, A_theta, sd_prior, a0, s0, R, burn, thin, seed, keep_beta_i, trace)
 }
 
+#' Add a block's outer products to a symmetric matrix's lower triangle, in
+#' place
+#'
+#' `G`'s lower triangle becomes that of `G + Y Y'`; its strict upper
+#' triangle is left as it was, as `eigen(symmetric = TRUE)` reads only the
+#' lower one (`.ident_fill_upper()` copies it over). `Y Y'` is formed a
+#' panel of 128 columns at a time (BLAS `dgemm`) and then added, so that
+#' each entry of `G` is rounded once per call, whatever the BLAS: a rank-k
+#' update in place (`dsyrk`) may round it once per column of `Y`.
+#' @param G A square double matrix, changed in place: no other R object may
+#'   share it. Any other type stops, as Rcpp would add to a converted copy.
+#' @param Y A numeric matrix with as many rows as `G`.
+#' @returns NULL, invisibly.
+#' @noRd
+.ident_add_outer <- function(G, Y) {
+    invisible(.Call(`_choicer_ident_add_outer`, G, Y))
+}
+
+#' Copy a square matrix's lower triangle onto its upper one, in place
+#' @param G A square double matrix, changed in place: no other R object may
+#'   share it. Any other type stops, as Rcpp would fill a converted copy.
+#' @returns NULL, invisibly.
+#' @noRd
+.ident_fill_upper <- function(G) {
+    invisible(.Call(`_choicer_ident_fill_upper`, G))
+}
+
 #' stable_softmax_n(), log_sum_exp_n() and max_shifted_lse_n() next to
 #' stable_softmax(), logSumExp() and the Armadillo expression of the mixed
 #' logit log-sum, for a bitwise comparison in tests

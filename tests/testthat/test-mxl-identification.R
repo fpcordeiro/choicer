@@ -44,8 +44,9 @@ id_warnings <- function(res) {
 }
 
 # The check's own list, on the parameters run_mxlogit() would give the model;
-# `fixed` pins some by name
-id_check <- function(p, rc_dist = NULL, rc_mean = FALSE, use_asc = TRUE, fixed = NULL) {
+# `fixed` pins some by name, `lower` and `upper` bound some
+id_check <- function(p, rc_dist = NULL, rc_mean = FALSE, use_asc = TRUE, fixed = NULL,
+                     lower = NULL, upper = NULL) {
   K <- ncol(p$W)
   ij <- if (isTRUE(p$rc_correlation)) which(upper.tri(diag(K), TRUE), arr.ind = TRUE)[, 2:1, drop = FALSE]
   L <- if (is.null(ij)) paste0("L_", seq_len(K), seq_len(K)) else paste0("L_", ij[, 1L], ij[, 2L])
@@ -58,6 +59,8 @@ id_check <- function(p, rc_dist = NULL, rc_mean = FALSE, use_asc = TRUE, fixed =
   at <- match(names(fixed), nm)
   stopifnot(!anyNA(at))
   bounds <- lapply(c(-Inf, Inf), function(b) replace(rep(b, length(nm)), at, fixed))
+  if (length(lower)) bounds[[1L]][match(names(lower), nm)] <- lower
+  if (length(upper)) bounds[[2L]][match(names(upper), nm)] <- upper
   .mxl_identification(p, rc_dist %||% rep(0L, K), rc_mean, bounds[[1L]], bounds[[2L]],
                       nm, map[lengths(map) > 0L])
 }
@@ -69,8 +72,10 @@ id_space <- function(null) {
   p <- nrow(null)
   list(core = null, full = identity, null = null, cand = seq_len(p), lscale = numeric(p),
        unit = integer(p), alone = list(),
-       ex = list(nt = p, R2 = t(.complement(null)), lam = rep(1, p), tau = .ident_tau(p),
-                 Q = matrix(0, 0L, p), QA = matrix(0, 0L, p), G = matrix(0, 0L, 0L)))
+       ex = list(nt = p, parts = list(list(cols = seq_len(p), Rw = t(.complement(null)),
+                                           lam = rep(1, p))),
+                 tau = .ident_tau(p), Q = matrix(0, 0L, p), QA = matrix(0, 0L, p),
+                 G = matrix(0, 0L, 0L)))
 }
 
 # x and z vary over alternatives, age is the situation's own, and
@@ -375,6 +380,7 @@ test_that("after an exchange of columns, an argument by position binds none of t
   d$w2 <- ifelse(d$person %% 2 == 0, d$w1, 0)
   d$w3 <- d$w1 - d$w2
   d$choice <- as.integer(d$alt == rep(sample(J, N, TRUE), each = J))
+  d$w0 <- stats::rnorm(nrow(d))
   prep <- function(w) {
     suppressMessages(prepare_mxl_data(d, "id", "alt", "choice", "x", w, person_col = "person"))
   }
@@ -399,6 +405,15 @@ test_that("after an exchange of columns, an argument by position binds none of t
   f <- fit(prep(c("w1", "w2")), lower = c(-Inf, 0, -Inf), upper = c(Inf, 0, Inf))
   expect_identical(colnames(f$data$W), c("w1", "w2"))
   expect_identical(f$pinned, c(L_11 = 2L))
+  # with w0 before them, the first position is w0's in either reading: a
+  # setting there binds w0, one on the exchanged positions does not
+  p <- prep(c("w0", "w1", "w2", "w3"))
+  expect_identical(colnames(p$W), c("w0", "w2", "w3"))
+  expect_identical(fit(p, rc_dist = c(1L, 0L, 0L))$rc_dist, c(1L, 0L, 0L))
+  expect_identical(colnames(fit(p, lower = c(-Inf, -3, -Inf, -Inf))$data$W), c("w0", "w2", "w3"))
+  fix <- "Leave w1 out of `random_var_cols` and put w3 last in it, or leave out w3 to keep w1."
+  expect_error(fit(p, rc_dist = c(0L, 1L, 0L)), fix, fixed = TRUE)
+  expect_error(fit(p, lower = c(-Inf, -Inf, -3, -Inf)), fix, fixed = TRUE)
 })
 
 test_that("after a move, an argument by position must read the same in both orders", {
@@ -626,6 +641,1057 @@ test_that("a dependence among columns at a large level moves no constant", {
   expect_equal(f8$loglik, f0$loglik, tolerance = 1e-8)
 })
 
+test_that("the warning says when a column's variation is itself rounding", {
+  # age2 = (x + age) - x is age but for the rounding of x + age, a few
+  # thousandths of an ulp of its values in root mean square: no value per
+  # situation removes that, and the warning says so; 1e15 + k varies by
+  # 0.2 of its rounding, and its warning does not
+  set.seed(3L)
+  N <- 450L
+  J <- 3L
+  d <- data.frame(id = rep(seq_len(N), each = J), alt = rep(seq_len(J), N))
+  d$x <- stats::rnorm(nrow(d))
+  d$w <- stats::rnorm(nrow(d))
+  d$price <- stats::runif(nrow(d), 1, 3)
+  d$age <- rep(stats::runif(N, 20, 60), each = J)
+  d$age2 <- (d$x + d$age) - d$x
+  d$xk <- 1e15 + sample(0:3, nrow(d), TRUE)
+  d$choice <- as.integer(d$alt == rep(sample(J, N, TRUE), each = J))
+  chk <- id_check(prepare_mxl_data(d, "id", "alt", "choice", c("price", "x", "age2"), "w"))
+  expect_identical(names(chk$ill), "age2")
+  expect_match(.ident_ill_text(chk$ill), fixed = TRUE, paste0(
+    "Where the variation of age2 within situations is itself rounding, as that of a ",
+    "variable that is constant within situations but computed through others can be, ",
+    "it has none to estimate a coefficient from"))
+  chk <- id_check(prepare_mxl_data(d, "id", "alt", "choice", c("price", "xk"), "w"))
+  expect_identical(names(chk$ill), "xk")
+  expect_no_match(.ident_ill_text(chk$ill), "itself rounding", fixed = TRUE)
+})
+
+test_that("a column that varies within situations stays free, whatever its values", {
+  # x varies over alternatives in every situation but the first, where it is
+  # 1e18 throughout: no situation's values set another's rounding, so x keeps
+  # its slope, with a warning that its values dwarf its variation; so does
+  # x = 1e15 + k, whose integer differences rounding cannot account for
+  # alone. The fits are compared bit for bit, on one thread.
+  on.exit(set_omp_threads(2L), add = TRUE)
+  set_omp_threads(1L)
+  cls <- "choicer_near_dependence"
+  set.seed(2026L)
+  N <- 120L
+  J <- 4L
+  d <- data.frame(id = rep(seq_len(N), each = J), alt = rep(seq_len(J), N))
+  d$x <- sample(0:3, nrow(d), TRUE)
+  d$w <- stats::rnorm(nrow(d))
+  d$price <- stats::runif(nrow(d), 1, 3)
+  u <- 0.9 * d$x - d$price - log(-log(stats::runif(nrow(d))))
+  d$choice <- as.integer(d$alt == rep(max.col(t(matrix(u, J)), "first"), each = J))
+  big <- transform(d, x = ifelse(id == 1L, 1e18, x))
+  shift <- transform(d, x = 1e15 + x)
+  for (e in list(big, shift)) {
+    chk <- id_check(prepare_mxl_data(e, "id", "alt", "choice", c("price", "x"), "w"))
+    expect_length(chk$location, 0L)
+    expect_null(chk$near)
+    expect_identical(names(chk$ill), "x")
+    # as a random coefficient, alone: its spread too
+    chk <- id_check(prepare_mxl_data(e, "id", "alt", "choice", "price", "x"))
+    expect_identical(chk$n_spread, 0L)
+    expect_identical(names(chk$ill), "x")
+  }
+  # next to another random coefficient, the first situation's values leave
+  # the other situations' forms as they are
+  expect_identical(id_check(prepare_mxl_data(big, "id", "alt", "choice", "price", c("w", "x")))$n_spread,
+                   0L)
+  # where every situation's values dwarf x's variation, the units read x's
+  # differences, as of the centered column, which the model cannot tell from
+  # it: next to w, its spread is identified too, whatever the sample's size
+  # or the factor (the forms' errors once charged x's values' rounding, and
+  # the verdict turned on which units' largest rows lay along x)
+  mk <- function(n) {
+    e <- data.frame(id = rep(seq_len(n), each = J), alt = rep(seq_len(J), n))
+    e$x <- 1e15 + sample(0:3, nrow(e), TRUE)
+    e$w <- stats::rnorm(nrow(e))
+    e$price <- stats::runif(nrow(e), 1, 3)
+    e$choice <- as.integer(e$alt == rep(sample(J, n, TRUE), each = J))
+    e
+  }
+  for (n in c(60L, 120L, 240L, 450L)) for (rcc in c(FALSE, TRUE)) {
+    chk <- id_check(prepare_mxl_data(mk(n), "id", "alt", "choice", "price", c("w", "x"),
+                                     rc_correlation = rcc))
+    expect_identical(chk$n_spread, 0L)
+    expect_identical(names(chk$ill), "x")
+  }
+  # the fit is the unchecked one, with the warning
+  p <- prepare_mxl_data(big, "id", "alt", "choice", c("price", "x"), "w")
+  res <- id_collect(id_fit(p, 10L, control = list(maxeval = 40L)))
+  ill <- Filter(function(w) inherits(w, cls), res$warnings)
+  expect_length(ill, 1L)
+  expect_match(conditionMessage(ill[[1L]]), "x varies within choice situations by only ",
+               fixed = TRUE)
+  expect_length(id_warnings(res), 0L)
+  g <- suppressWarnings(id_fit(p, 10L, control = list(maxeval = 40L), identification = "none"))
+  expect_identical(res$value$loglik, g$loglik)
+  # a dependence of the columns counts against the values of its own
+  # situations: xa = x + age, with x 1e15 more in the first one (where x - xa
+  # is 1e15 - age, one value but for the rounding of 1e15). It is x, whose
+  # values dwarf its variation, that is pinned: xa then carries the effect
+  # without the 1e15
+  d$age <- rep(stats::runif(N, 20, 60), each = J)
+  d$xa <- d$x + d$age
+  big <- transform(d, x = x + 1e15 * (id == 1L))
+  chk <- id_check(prepare_mxl_data(big, "id", "alt", "choice", c("price", "x", "xa"), "w"))
+  expect_identical(vapply(chk$location, `[[`, 1L, "pivot"), 2L)
+})
+
+test_that("a column that a dependence does not involve cannot hide where it breaks", {
+  # B = A but in the last three situations, where C, which no dependence
+  # involves, is 1e14 more: divided by all the columns' magnitudes, those
+  # rows took B - A's break down to rounding, and the check pinned B, a
+  # change of the fit. Read against the dependence's own columns, the break
+  # counts. So in W, where it stopped the fit, and where the level is in
+  # the situation that first links alternative 4 to the others, through the
+  # constants' levels.
+  set.seed(1L)
+  N <- 60L
+  J <- 4L
+  d <- data.frame(id = rep(seq_len(N), each = J), alt = rep(seq_len(J), N))
+  d$price <- stats::runif(nrow(d), 1, 3)
+  d$A <- stats::rnorm(nrow(d))
+  s <- d$id > N - 3L
+  d$B <- d$A + ifelse(s, stats::rnorm(nrow(d)), 0)
+  d$C <- stats::rnorm(nrow(d))
+  d$w <- stats::rnorm(nrow(d))
+  d$choice <- as.integer(d$alt == rep(sample(J, N, TRUE), each = J))
+  chk <- id_check(prepare_mxl_data(transform(d, C = C + 1e14 * s), "id", "alt", "choice",
+                                   c("price", "A", "B", "C"), "w"))
+  expect_length(chk$location, 0L)
+  chk <- id_check(prepare_mxl_data(transform(d, C = C + 1e15 * s), "id", "alt", "choice",
+                                   "price", c("A", "B", "C")))
+  expect_identical(chk$n_spread, 0L)
+  alts <- lapply(seq_len(N), function(i) if (i <= 5L) 1:3 else 1:4)
+  e <- data.frame(id = rep(seq_len(N), lengths(alts)), alt = unlist(alts))
+  n <- nrow(e)
+  e$price <- stats::runif(n, 1, 3)
+  e$A <- stats::rnorm(n)
+  e$w <- stats::rnorm(n)
+  e$C <- stats::rnorm(n)
+  e$B <- e$A + ifelse(e$alt == 4L, stats::rnorm(n), 0)
+  e$choice <- as.integer(stats::ave(seq_len(n), e$id, FUN = function(i) {
+    seq_along(i) == sample(length(i), 1L)
+  }))
+  chk <- id_check(prepare_mxl_data(transform(e, C = C + 1e15 * (id == 6L)), "id", "alt",
+                                   "choice", c("price", "A", "B", "C"), "w"))
+  expect_length(chk$location, 0L)
+  # nor can a column of another exact dependence: x2 = x1, with x1 1e15
+  # more in the situations where B breaks from A (kept by hand, as the
+  # preparation would drop x2), is pinned alone
+  d$x1 <- stats::rnorm(nrow(d)) + 1e15 * s
+  p <- prepare_mxl_data(d, "id", "alt", "choice", c("price", "A", "B", "x1"), "w")
+  p$X <- cbind(p$X, x2 = d$x1)
+  chk <- id_check(p)
+  expect_identical(vapply(chk$location, `[[`, 1L, "pivot"), 5L)
+  # a break that is small next to B's variation, but well beyond rounding,
+  # is a near dependence, which warns, and not an exact one (a level per
+  # situation keeps B through the preparation)
+  d$z <- stats::rnorm(nrow(d))
+  d$age <- rep(stats::runif(N), each = J)
+  chk <- id_check(prepare_mxl_data(transform(d, B = A + age + 1e-9 * s * z, C = C + 1e14 * s),
+                                   "id", "alt", "choice", c("price", "A", "B", "C"), "w"))
+  expect_length(chk$location, 0L)
+  expect_identical(sort(chk$near$par), c(2L, 3L))
+})
+
+test_that("a dependence that shares a column cannot hide where another breaks", {
+  # D = C + A + age exactly, and B = A but in the last three situations,
+  # where C and D are 1e15 more: read on all four columns, B - A's break was
+  # rounding there, beside D - C - A, and the check pinned B too. B - A
+  # leaves out C and D, and on A and B alone it breaks: one pin, of the
+  # dependence that holds on its own columns, in either order of the columns
+  set.seed(1L)
+  N <- 60L
+  J <- 4L
+  d <- data.frame(id = rep(seq_len(N), each = J), alt = rep(seq_len(J), N))
+  d$price <- stats::runif(nrow(d), 1, 3)
+  d$A <- stats::rnorm(nrow(d))
+  d$C <- stats::rnorm(nrow(d))
+  d$w <- stats::rnorm(nrow(d))
+  s <- d$id > N - 3L
+  d$B <- d$A + ifelse(s, stats::rnorm(nrow(d)), 0)
+  d$D <- d$C + d$A + rep(stats::runif(N, 20, 60), each = J)
+  d$choice <- as.integer(d$alt == rep(sample(J, N, TRUE), each = J))
+  for (cols in list(c("price", "A", "B", "C", "D"), c("D", "C", "B", "A", "price"))) {
+    p <- prepare_mxl_data(d, "id", "alt", "choice", cols, "w")
+    p$X[s, c("C", "D")] <- p$X[s, c("C", "D")] + 1e15
+    chk <- id_check(p)
+    expect_length(chk$location, 1L)
+    expect_identical(sort(cols[chk$location[[1L]]$support]), c("A", "C", "D"))
+    expect_null(chk$near)
+  }
+})
+
+test_that("a column whose coefficient a dependence needs is taken back where others crush it", {
+  # D = A + B + 1e-9 F + age, F varying only in the last ten situations,
+  # where C, which no dependence involves, is 1e9 more: read on all the
+  # columns, F's term was rounding's there, and read without F, D - A - B
+  # broke by 1e-9 F: no pin, and a near dependence. F's values, not C's
+  # magnitudes, bring the dependence back: F is taken back and D pinned
+  set.seed(1L)
+  N <- 120L
+  J <- 3L
+  d <- data.frame(id = rep(seq_len(N), each = J), alt = rep(seq_len(J), N))
+  d$A <- stats::rnorm(nrow(d))
+  d$B <- stats::rnorm(nrow(d))
+  d$C <- stats::rnorm(nrow(d))
+  d$w <- stats::rnorm(nrow(d))
+  s <- d$id > N - 10L
+  d$F <- ifelse(s, stats::rnorm(nrow(d)), 0)
+  d$D <- d$A + d$B + 1e-9 * d$F + rep(stats::runif(N, 20, 60), each = J)
+  d$choice <- as.integer(d$alt == rep(sample(J, N, TRUE), each = J))
+  p <- prepare_mxl_data(d, "id", "alt", "choice", c("A", "B", "D", "F", "C"), "w")
+  p$X[s, "C"] <- p$X[s, "C"] + 1e9
+  chk <- id_check(p)
+  expect_identical(vapply(chk$location, `[[`, 1L, "pivot"), 3L)
+  expect_identical(sort(chk$location[[1L]]$support), 1:4)
+  expect_null(chk$near)
+})
+
+test_that("an orthonormal basis keeps the span of nearly parallel columns", {
+  # R's default QR moves a column whose norm after the others is below
+  # 1e-7 of its own to the end, and qr.Q() applies only the reflections
+  # before it: the last vector left the columns' span. Exact directions
+  # scaled by the columns' rounding weights are such columns: the check
+  # lost dependences, or pinned a parameter that none involves
+  X <- cbind(c(1e12, 1, 0, 0), c(1e12, 0, 1, 0))
+  Q <- .orth(X)
+  expect_equal(crossprod(Q), diag(2L), tolerance = 1e-12)
+  expect_equal(sum(crossprod(Q, c(0, 1, -1, 0) / sqrt(2))^2), 1, tolerance = 1e-12)
+})
+
+test_that("a set's distance from exact is measured where its directions' cross-product is not", {
+  # a set's exact directions, normalized by its rounding weights: 4 directions
+  # over 7 columns, weights from 2e-13 to 1.65. chol() of the weighted
+  # directions' cross-product, whose condition is the square of theirs
+  # (1e11), failed with "the leading minor of order 4 is not positive", and
+  # the fit with it, on a random design whose columns' values dwarf their
+  # variation within situations
+  F <- matrix(c(
+    -0x1.665dead903a06p-1, -0x1.3703c6b105204p-8, -0x1.3693949cb109cp-8,
+    -0x1.3693f5a8331d7p-8, 0x1.6da641945aa0cp-1, -0x1.43dfd5a3a8f2dp-40,
+    -0x1.43dfd5a3a109dp-40, -0x1.04630adedfca9p-1, 0x1.ffbd3b7d26f3bp-2,
+    0x1.ffbe25d8f09ep-2, 0x1.c87e599348b51p-11, -0x1.f7996a2ed4e54p-2,
+    0x1.235bf22388685p-41, 0x1.235bf22385806p-41, -0x1.d0890715f5fd1p-3,
+    -0x1.c9b2bedcca57ap-3, -0x1.cc4e0b13ca2c6p-3, 0x1.c9f091a6d7466p-1,
+    -0x1.c13952e9ccb67p-3, 0x1.0927b99ac85d4p-32, 0x1.0927b99ac288bp-32,
+    0x1.9fb5fe9acf9bp-13, 0x1.6a243cdb7c065p-1, -0x1.69ef6598a2732p-1,
+    -0x1.a6beef261cbb7p-11, 0x1.9fb5da4a7a94dp-13, 0x1.6e1d6b2805fdp-11,
+    0x1.6e1d6b2805fcep-11), 7L)
+  lam <- c(
+    0x1.af043cdad00f2p-43, 0x1.af1f03e3e2211p-43, 0x1.aee95e3a2fb4fp-43,
+    0x1.5db15f1c1a688p-6, 0x1.af043cdad00f2p-43, 0x1.a689d7e4a7e69p+0,
+    0x1.a689d7e4a7e69p+0)
+  Rw <- matrix(c(
+    -0x1.18a300e45f27bp-44, 0x1.d4abdb46322ep-53, 0x1.9c941738e2c59p-64,
+    0x1.1e35491ccb578p-68, 0x1.2ceb9380bf016p-98, 0x1.0d61a2f78ad88p-98,
+    0x1.35cae2db17ffdp-109, -0x1.18a299d0071b2p-44, 0x1.22c30d5ef7815p-52,
+    0x1.f94a9ce036e77p-64, -0x1.75ac6d1f6465p-63, -0x1.2cd82ec70a018p-98,
+    -0x1.042bff9f35886p-114, -0x1.35ca8cabe4a9dp-109, -0x1.18a3560c7b685p-44,
+    0x1.63d1c3df7aa57p-53, 0x1.3fddb0b9c4175p-64, 0x1.878ed3cd90939p-63,
+    -0x1.2cd8e960aac2ep-98, -0x1.042ca0ffb553ep-114, -0x1.35cb4cd34b86p-109,
+    -0x1.18a2eaa870cd3p-44, 0x1.d482bd5c39f21p-53, -0x1.9c944589b6c31p-62,
+    -0x1.1e26a994211f4p-66, 0x1.f48faf84a5a99p-137, 0x1.0872fdcdf7d6p-146,
+    0x1.589f8b191bb61p-143, -0x1.18a300e45f27cp-44, 0x1.d4abdb4632339p-53,
+    0x1.9c941738e77p-64, 0x1.1e35491c786cp-68, 0x1.2cc571708c747p-98,
+    -0x1.0d5f9a9efad8p-98, 0x1.35cae2db1844ap-109, -0x1.62bd23fbb04ddp-51,
+    -0x1.be611ddb3d55ap-45, 0x1.7b6097163d146p-76, -0x1.82e3553203e74p-73,
+    0x1.f2ddfc2fa556p-106, -0x1.3c800e37d6743p-105, -0x1.78dcc3ac3b0bfp-100,
+    -0x1.62bd23fbb04dfp-51, -0x1.be611ddb3d559p-45, 0x1.7b60973819117p-76,
+    -0x1.82e355322d4dap-73, -0x1.f2ddfc2f9cbe7p-106, 0x1.3c800e37d6761p-105,
+    0x1.78dcc3ac3b0bfp-100), 7L)
+  g <- .ident_gsv(list(found = F, pass = list(lam = lam, Rw = Rw)))
+  s <- svd(lam * F)
+  expect_equal(g, max(svd(Rw %*% F %*% s$v %*% diag(1 / s$d), nu = 0L, nv = 0L)$d),
+               tolerance = 1e-4)
+  # a direction that the weights take to 0 is at no finite distance: the zero
+  # it leaves on the triangle's diagonal stopped backsolve()
+  F0 <- cbind(c(1, 0, 0), c(0, 1, 0))
+  expect_identical(.ident_gsv(list(found = F0, pass = list(lam = c(1, 0, 1), Rw = diag(3L)))), Inf)
+})
+
+test_that("situations without rows are read as having none", {
+  # with an outside option, an input_data built by hand can have situations
+  # whose only alternative is the outside one: the situations' largest
+  # magnitudes gave such a situation the next one's first row, and the last
+  # read past the rows
+  set.seed(3L)
+  N <- 40L
+  J <- 3L
+  d <- data.frame(id = rep(seq_len(N), each = J), alt = rep(seq_len(J), N))
+  d$x1 <- stats::rnorm(nrow(d))
+  d$w <- stats::rnorm(nrow(d))
+  d$choice <- as.integer(d$alt == rep(sample(0:J, N, TRUE), each = J))
+  p <- prepare_mxl_data(d, "id", "alt", "choice", "x1", "w", include_outside_option = TRUE)
+  p$X <- cbind(p$X, x2 = 2 * p$X[, "x1"])
+  at <- c(1:5, NA, 6:N, NA)
+  q <- p
+  q$M <- replace(p$M[at], is.na(at), 0L)
+  q$N <- length(at)
+  q$weights <- replace(p$weights[at], is.na(at), 1)
+  q$choice_idx <- replace(p$choice_idx[at], is.na(at), 0L)
+  q$situation_ids <- seq_along(at)
+  expect_identical(vapply(id_check(q)$location, `[[`, 1L, "pivot"), 2L)
+  expect_identical(.situation_max(matrix(c(1, 5, 2, 7, 3, 4), 3L, 2L), c(1L, 0L, 2L)),
+                   rbind(c(1, 7), c(0, 0), c(5, 4)))
+})
+
+test_that("the sets that one depth reads again share their walks over the rows", {
+  # groups of c = a + b + age and f = d + e + age, bridged by d - c, which
+  # breaks only in the situations where h is 1e15 more: each group's sets
+  # were read again in a walk of their own, a cost that grew with the
+  # square of the number of groups
+  walks <- function(m) {
+    set.seed(5L)
+    N <- 300L
+    J <- 3L
+    d <- data.frame(id = rep(seq_len(N), each = J), alt = rep(seq_len(J), N))
+    n <- nrow(d)
+    s <- d$id > N - 3L
+    d$price <- stats::runif(n, 1, 3)
+    cols <- "price"
+    for (g in seq_len(m)) {
+      a <- stats::rnorm(n)
+      b <- stats::rnorm(n)
+      e <- stats::rnorm(n)
+      cc <- a + b + rep(stats::runif(N, 20, 60), each = J)
+      dd <- cc + ifelse(s, stats::rnorm(n), 0)
+      nm <- paste0(c("a", "b", "c", "d", "e", "f"), g)
+      d[nm] <- list(a, b, cc, dd, e, dd + e + rep(stats::runif(N, 20, 60), each = J))
+      cols <- c(cols, nm)
+    }
+    d$h <- stats::rnorm(n)
+    d$w <- stats::rnorm(n)
+    d$choice <- as.integer(d$alt == rep(sample(J, N, TRUE), each = J))
+    p <- prepare_mxl_data(d, "id", "alt", "choice", c(cols, "h"), "w")
+    p$X[s, "h"] <- p$X[s, "h"] + 1e15
+    count <- new.env()
+    count$n <- 0L
+    ns <- asNamespace("choicer")
+    suppressMessages(trace(".ident_pass", where = ns, print = FALSE, tracer = bquote(
+      if (length(sets)) assign("n", get("n", .(count)) + 1L, .(count)))))
+    on.exit(suppressMessages(untrace(".ident_pass", where = ns)))
+    chk <- id_check(p)
+    expect_length(chk$location, 2L * m)
+    count$n
+  }
+  expect_identical(walks(5L), walks(2L))
+})
+
+test_that("a dependence's small coefficient that its exactness needs is kept", {
+  # x2 = x1 + age + e x3: within situations x2 - x1 is e x3, beyond the
+  # rounding of x1 and x2 for e down to about 2^-46, so the dependence needs
+  # x3 however small its coefficient; below that it is x2 - x1 alone, to
+  # rounding. Either way x2 is pinned.
+  set.seed(5L)
+  N <- 450L
+  J <- 3L
+  d <- data.frame(id = rep(seq_len(N), each = J), alt = rep(seq_len(J), N))
+  d$x1 <- stats::rnorm(nrow(d))
+  d$x3 <- stats::rnorm(nrow(d))
+  d$w <- stats::rnorm(nrow(d))
+  d$choice <- as.integer(d$alt == rep(sample(J, N, TRUE), each = J))
+  age <- rep(1e-3 * stats::runif(N), each = J)
+  for (e in 2^-c(24, 40, 44, 48)) {
+    p <- prepare_mxl_data(transform(d, x2 = x1 + age + e * x3), "id", "alt", "choice",
+                          c("x1", "x2", "x3"), "w")
+    chk <- id_check(p)
+    expect_identical(vapply(chk$location, `[[`, 1L, "pivot"), 2L)
+    expect_null(chk$near)
+  }
+})
+
+test_that("a column whose values dwarf its variation can be pinned with others, alone kept", {
+  # w = 1e15 + x1 - x2 differs from x1 - x2 within situations by the
+  # rounding of 1e15 alone, so next to x1 and x2 it is pinned, with no
+  # warning about its values (its coefficient enters no utility); alone it
+  # keeps its coefficient, and the warning
+  set.seed(5L)
+  N <- 60L
+  J <- 3L
+  d <- data.frame(id = rep(seq_len(N), each = J), alt = rep(seq_len(J), N))
+  d$x1 <- stats::rnorm(nrow(d))
+  d$x2 <- stats::rnorm(nrow(d))
+  d$w <- 1e15 + d$x1 - d$x2
+  d$z <- stats::rnorm(nrow(d))
+  d$choice <- as.integer(d$alt == rep(sample(J, N, TRUE), each = J))
+  p <- prepare_mxl_data(d, "id", "alt", "choice", c("x1", "x2", "w"), "z")
+  expect_identical(colnames(p$X), c("x1", "x2", "w"))
+  chk <- id_check(p)
+  expect_identical(vapply(chk$location, `[[`, 1L, "pivot"), 3L)
+  expect_null(chk$ill)
+  chk <- id_check(prepare_mxl_data(d, "id", "alt", "choice", "w", "z"))
+  expect_length(chk$location, 0L)
+  expect_identical(names(chk$ill), "w")
+})
+
+test_that("a dependence through a column whose values dwarf its variation pins that column, or stops", {
+  # q = s + 1e-15 (w - x / 2), s one value per situation: q varies within
+  # situations by 6e-16 of its values, all of it along w - x / 2 but for its
+  # values' rounding, so q, w and x make an exact dependence. A pin of Mu_w
+  # (or of x) has q absorb its effect with a coefficient of order 1e15,
+  # whose utilities carry the rounding of q's values at that scale: the fit
+  # could not use it and lost the effect of w (36 log-likelihood units
+  # here). Pinned, q enters no utility, so the fit is the unchecked one, in
+  # either order of the columns.
+  on.exit(set_omp_threads(2L), add = TRUE)
+  set_omp_threads(1L)
+  set.seed(11L)
+  N <- 300L
+  J <- 3L
+  d <- data.frame(id = rep(seq_len(N), each = J), alt = rep(seq_len(J), N))
+  n <- nrow(d)
+  d$x <- stats::rnorm(n)
+  d$w <- stats::rnorm(n)
+  d$q <- rep(stats::runif(N, 1, 2), each = J) + 1e-15 * (d$w - d$x / 2)
+  u <- 0.8 * d$x + exp(log(0.6) + 0.3 * rep(stats::rnorm(N), each = J)) * d$w -
+    log(-log(stats::runif(n)))
+  d$choice <- as.integer(stats::ave(u, d$id, FUN = function(v) v == max(v)))
+  for (xc in list(c("q", "x"), c("x", "q"))) {
+    p <- prepare_mxl_data(d, "id", "alt", "choice", xc, "w")
+    res <- id_collect(id_fit(p, rc_mean = TRUE, keep_data = FALSE))
+    expect_identical(names(res$value$identification$pinned), "q")
+    none <- suppressWarnings(id_fit(p, rc_mean = TRUE, identification = "none", keep_data = FALSE))
+    expect_equal(res$value$loglik, none$loglik, tolerance = 1e-8)
+  }
+  # with w's coefficient log-normal, q's pin would have exp(Mu_w), which is
+  # positive, absorb a move of either sign, and every other pin, by hand
+  # too, has q absorb one (a pin of Mu_w lost 47 units): no pin leaves the
+  # maximum where it is, so the fit stops, under "warn" as under "stop", and
+  # says to leave q out or to compute it again without s (then Mu_w's pin
+  # passes): subtracting s from the stored values can keep their rounding,
+  # which the check would take for variation. q's pin held, q stays in the
+  # utilities, and the warning on its values says so too
+  p <- prepare_mxl_data(d, "id", "alt", "choice", c("q", "x"), "w")
+  expect_warning(
+    expect_error(id_fit(p, rc_mean = TRUE, rc_dist = 1L, keep_data = FALSE),
+                 paste("A pin of q at 0 could move the fit's maximum: the log-normal shift",
+                       "exp(Mu_w) is positive, so it cannot absorb the pin; pinned by hand, each of",
+                       "x, Mu_w would leave q in the utilities, whose values dwarf its variation",
+                       "within choice situations, at a scale where their rounding can swamp the",
+                       "pin. Leave q out, or compute it again from its sources without the large",
+                       "part that its values share within each choice situation. Subtracting that",
+                       "part from the stored values instead can keep their rounding, which the fit",
+                       "would then take for variation."),
+                 fixed = TRUE, class = "choicer_unidentified_specification"),
+    "Within situations, q varies as a combination of other columns but for this rounding",
+    fixed = TRUE, class = "choicer_near_dependence")
+  expect_error(suppressWarnings(
+    id_fit(p, rc_mean = TRUE, rc_dist = 1L, identification = "stop", keep_data = FALSE)),
+    "q is not identified", class = "choicer_unidentified_specification")
+})
+
+test_that("a pin whose effect such a column would carry, swamped by its rounding, stops the fit", {
+  # x3 = x1 + x2 + 1e-5 z and q = s + 1e-15 z: within situations x3 - x1 -
+  # x2 is 1e10 q but for the rounding of q's values, an exact dependence. A
+  # pin of x1, x2 or x3 moves its effect onto q's coefficient, which must
+  # reach 2.6e13 here, where q's values carry 3.4e-6 of the effect in
+  # rounding: with x1 pinned, the fit fell 0.35 log-likelihood units short
+  # from its start. A pin of q, which takes q out, is the fit's, unless x1 is
+  # bounded: q's pin then moves x1 either way. No pin left, the fit stops,
+  # under "warn" as under "stop"; the warning on q's values, before it, says
+  # what the stop does: q enters the dependence through its rounding
+  on.exit(set_omp_threads(2L), add = TRUE)
+  set_omp_threads(1L)
+  set.seed(7L)
+  N <- 300L
+  J <- 3L
+  d <- data.frame(id = rep(seq_len(N), each = J), alt = rep(seq_len(J), N))
+  n <- nrow(d)
+  d$x1 <- stats::rnorm(n)
+  d$x2 <- stats::rnorm(n)
+  d$z <- stats::rnorm(n)
+  d$x3 <- d$x1 + d$x2 + 1e-5 * d$z
+  d$q <- rep(stats::runif(N, 1, 2), each = J) + 1e-15 * d$z
+  d$w <- stats::rnorm(n)
+  u <- -d$x1 + 0.5 * d$x2 + 0.3 * d$x3 + 0.5 * d$w * rep(stats::rnorm(N), each = J) -
+    log(-log(stats::runif(n)))
+  d$choice <- as.integer(stats::ave(u, d$id, FUN = function(v) v == max(v)))
+  p <- prepare_mxl_data(d, "id", "alt", "choice", c("x1", "x2", "x3", "q"), "w")
+  res <- id_collect(id_fit(p, keep_data = FALSE))
+  expect_identical(names(res$value$identification$pinned), "q")
+  expect_warning(
+    expect_error(id_fit(p, upper = c(x1 = 0), keep_data = FALSE),
+                 paste("A pin of x1 at 0 would move its effect onto the coefficient of q,",
+                       "whose values dwarf its variation within choice situations, at a scale",
+                       "where their rounding can swamp it. Leave q out, drop the bounds, or",
+                       "compute it again from its sources without the large part that its values",
+                       "share within each choice situation. Subtracting that part from the stored",
+                       "values instead can keep their rounding, which the fit would then take for",
+                       "variation."),
+                 fixed = TRUE, class = "choicer_unidentified_specification"),
+    paste("Within situations, q varies as a combination of other columns but for this",
+          "rounding, a dependence that the fit reports. Leave q out"),
+    fixed = TRUE, class = "choicer_near_dependence")
+  expect_error(suppressWarnings(
+    id_fit(p, upper = c(x1 = 0), identification = "stop", keep_data = FALSE)),
+    "x1 is not identified", class = "choicer_unidentified_specification")
+})
+
+test_that("a log-normal mean whose column's values dwarf its variation is not pinned", {
+  # w = 4e15 + k and x = k: within situations w is x but for the rounding of
+  # 4e15, so Mu_w and x make an exact dependence. Pinned at 0, Mu_w leaves w
+  # in the utilities at a shift of 1, with that rounding (0.9 of its effect),
+  # and a pin of x moves its effect onto exp(Mu_w), which is positive: the
+  # fit stops. Computed again without 4e15, w is x, and Mu_w is pinned.
+  # Centered within situations instead, w keeps the rounding of 4e15 (0.14
+  # of its variation), which no check can tell from variation: the
+  # dependence is gone, as the message says
+  on.exit(set_omp_threads(2L), add = TRUE)
+  set_omp_threads(1L)
+  set.seed(3L)
+  N <- 300L
+  J <- 3L
+  d <- data.frame(id = rep(seq_len(N), each = J), alt = rep(seq_len(J), N))
+  n <- nrow(d)
+  d$k <- stats::rnorm(n)
+  d$price <- stats::runif(n, 1, 3)
+  d$x <- d$k
+  d$w <- 4e15 + d$k
+  u <- d$k - d$price - log(-log(stats::runif(n)))
+  d$choice <- as.integer(stats::ave(u, d$id, FUN = function(v) v == max(v)))
+  p <- prepare_mxl_data(d, "id", "alt", "choice", c("price", "x"), "w")
+  expect_warning(
+    expect_error(id_fit(p, rc_mean = TRUE, rc_dist = 1L, keep_data = FALSE),
+                 paste("A pin of Mu_w at 0 would leave w in the utilities (its log-normal",
+                       "coefficient's shift at 1), and w's values dwarf its variation within",
+                       "choice situations, so their rounding can swamp its effect. Leave w out",
+                       "(which leaves no random coefficient: what remains is a multinomial",
+                       "logit, which run_mnlogit() fits), or compute it again from its sources",
+                       "without the large part that its values share within each choice",
+                       "situation. Subtracting"),
+                 fixed = TRUE, class = "choicer_unidentified_specification"),
+    "Within situations, w varies as a combination of other columns", fixed = TRUE,
+    class = "choicer_near_dependence")
+  # with x bounded, dropping the bounds alone would leave no pin either
+  # (Mu_w's column stays in, x's pin moves exp(Mu_w) either way), and w
+  # computed again still stops on x's bound: the stop says that this then
+  # needs, where the fit still stops, a pin by hand or the bounds dropped,
+  # as the refits show. How to
+  # take Mu_w's shift to 0 comes with that pin: on the stored w, Mu_w = -30
+  # leaves w's rounding in (the optimizer fails, the log-likelihood 1.25
+  # above the clean fit's), so it is no remedy of its own
+  msg <- tryCatch(suppressWarnings(
+    id_fit(p, rc_mean = TRUE, rc_dist = 1L, lower = c(x = -5), keep_data = FALSE)),
+    error = conditionMessage)
+  expect_match(msg, "x is bounded, so it cannot absorb the pin", fixed = TRUE)
+  expect_match(msg, paste("each choice situation, and then, where the fit still stops, pin one of",
+                          "x, Mu_w yourself (`lower` and `upper` at one value its bounds allow; a",
+                          "large negative Mu_w makes its shift vanish) or drop the bounds."),
+               fixed = TRUE)
+  expect_no_match(msg, "out, drop the bounds", fixed = TRUE)
+  expect_no_match(msg, ". A large negative", fixed = TRUE)
+  d$w <- d$k
+  pk <- prepare_mxl_data(d, "id", "alt", "choice", c("price", "x"), "w")
+  expect_error(id_fit(pk, rc_mean = TRUE, rc_dist = 1L, lower = c(x = -5), keep_data = FALSE),
+               paste("Pin one of x, Mu_w yourself (`lower` and `upper` at one value its bounds",
+                     "allow; a large negative Mu_w makes its shift vanish), or drop the bounds."),
+               fixed = TRUE, class = "choicer_unidentified_specification")
+  res <- id_collect(id_fit(pk, rc_mean = TRUE, rc_dist = 1L, keep_data = FALSE))
+  expect_identical(names(res$value$identification$pinned), "Mu_w")
+  d$w <- 4e15 + d$k
+  d$w <- d$w - stats::ave(d$w, d$id)
+  pc <- prepare_mxl_data(d, "id", "alt", "choice", c("price", "x"), "w")
+  expect_length(id_check(pc, rc_dist = 1L, rc_mean = TRUE)$location, 0L)
+})
+
+test_that("a stop names what holds the pins, and offers to drop the bounds where that leaves one", {
+  # w = 1e15 + x1 - x2 next to x1 and x2, all three bounded away from 0. The
+  # rounding of w's values gives the constants rows in the null space, and
+  # one was taken as the pivot of a direction that does not move it (the
+  # message named NA). The pivot is w, whose bounds exclude 0. Every pin by
+  # hand leaves w in the utilities, where the rounding of its values is 0.16
+  # of its effect (x1 at 0.5 ended in an optimizer failure), so the stop
+  # offers none: it says to leave w out or compute it again and then, where
+  # the fit still stops, pin one by hand, or to drop the bounds (w's pin
+  # then passes). The warning on w's values, which a pin that passes would
+  # take out, says why
+  on.exit(set_omp_threads(2L), add = TRUE)
+  set_omp_threads(1L)
+  N <- 300L
+  J <- 3L
+  set.seed(5L)
+  d <- data.frame(id = rep(seq_len(N), each = J), alt = rep(seq_len(J), N))
+  n <- nrow(d)
+  d$x1 <- stats::rnorm(n)
+  d$x2 <- stats::rnorm(n)
+  d$w <- 1e15 + d$x1 - d$x2
+  d$z <- stats::rnorm(n)
+  u <- d$x1 - 0.5 * d$x2 + 0.5 * d$z * rep(stats::rnorm(N), each = J) -
+    log(-log(stats::runif(n)))
+  d$choice <- as.integer(stats::ave(u, d$id, FUN = function(v) v == max(v)))
+  p <- prepare_mxl_data(d, "id", "alt", "choice", c("x1", "x2", "w"), "z")
+  expect_warning(
+    expect_error(id_fit(p, lower = c(x1 = 0.1, x2 = 0.1, w = 0.1), keep_data = FALSE),
+                 paste("w is not identified: within every choice situation its column is a",
+                       "combination of the columns of x1, x2, so those coefficients absorb its",
+                       "effect. 0 is outside w's bounds, so it cannot be pinned there; pinned by",
+                       "hand, each of x1, x2, w would leave w in the utilities, whose values dwarf",
+                       "its variation within choice situations, at a scale where their rounding",
+                       "can swamp the pin. Leave w out, or compute it again from its sources",
+                       "without the large part that its values share within each choice",
+                       "situation, and then, where the fit still stops, pin one of x1, x2, w",
+                       "yourself (`lower` and `upper` at one value its bounds allow); or drop the",
+                       "bounds."),
+                 fixed = TRUE, class = "choicer_unidentified_specification"),
+    "Within situations, w varies as a combination of other columns but for this rounding",
+    fixed = TRUE, class = "choicer_near_dependence")
+  # among the columns of X alone, w computed again (x1 - x2) is a combination
+  # of the others at its levels too: the preparation drops it, and the fit,
+  # with the bounds on the columns kept, needs no pin and does not stop.
+  # The stop's pin by hand is for where the fit still stops
+  d$w <- d$x1 - d$x2
+  expect_message(pa <- prepare_mxl_data(d, "id", "alt", "choice", c("x1", "x2", "w"), "z"),
+                 "dropped due to collinearity: w", fixed = TRUE)
+  res <- id_collect(id_fit(pa, lower = c(x1 = 0.1, x2 = 0.1), keep_data = FALSE))
+  expect_null(res$value$identification)
+  expect_length(id_warnings(res), 0L)
+  # x3 = x1 + x2 + 1e-6 z and q = s + 1e-15 z, with x1, x2 and x3 bounded
+  # below: each pin moves a bounded parameter either way, and q's rounding
+  # swamps none (its share is 1e-6). The stop says to pin one by hand or to
+  # drop the bounds; the warning on q's values, to leave q out or compute it
+  # again
+  set.seed(7L)
+  e <- data.frame(id = rep(seq_len(N), each = J), alt = rep(seq_len(J), N))
+  e$x1 <- stats::rnorm(n)
+  e$x2 <- stats::rnorm(n)
+  e$z <- stats::rnorm(n)
+  e$x3 <- e$x1 + e$x2 + 1e-6 * e$z
+  e$q <- rep(stats::runif(N, 1, 2), each = J) + 1e-15 * e$z
+  e$w <- stats::rnorm(n)
+  u <- -e$x1 + 0.5 * e$x2 + 0.5 * e$w * rep(stats::rnorm(N), each = J) -
+    log(-log(stats::runif(n)))
+  e$choice <- as.integer(stats::ave(u, e$id, FUN = function(v) v == max(v)))
+  pd <- prepare_mxl_data(e, "id", "alt", "choice", c("x1", "x2", "x3", "q"), "w")
+  expect_warning(
+    expect_error(id_fit(pd, lower = c(x1 = -5, x2 = -5, x3 = -5), keep_data = FALSE),
+                 paste("A pin of x3 at 0 could move the fit's maximum: x1, x2 are bounded, so",
+                       "they cannot absorb the pin. Pin one of x1, x2, x3, q yourself (`lower`",
+                       "and `upper` at one value its bounds allow), or drop the bounds."),
+                 fixed = TRUE, class = "choicer_unidentified_specification"),
+    "a dependence that the fit reports. Leave q out", fixed = TRUE,
+    class = "choicer_near_dependence")
+  # with x2's share 1e-3, a pin of x2 by hand has q absorb 1e-3 of it, with
+  # q's rounding at 3.5e-4 of the pin: the stop leaves x2 out of the pins by
+  # hand that it offers, and names it
+  e$x3 <- e$x1 + 1e-3 * e$x2 + 1e-6 * e$z
+  pe <- prepare_mxl_data(e, "id", "alt", "choice", c("x1", "x2", "x3", "q"), "w")
+  expect_warning(
+    expect_error(id_fit(pe, lower = c(x1 = -5, x3 = -5), keep_data = FALSE),
+                 paste("A pin of x3 at 0 could move the fit's maximum: x1 is bounded, so it",
+                       "cannot absorb the pin; pinned by hand, x2 would leave q in the utilities,",
+                       "whose values dwarf its variation within choice situations, at a scale",
+                       "where their rounding can swamp the pin. Leave q out, or compute it again",
+                       "from its sources without the large part that its values share within each",
+                       "choice situation, and then, where the fit still stops, pin one of x1, x2,",
+                       "x3, q yourself (`lower` and `upper` at one value its bounds allow); or",
+                       "drop the bounds, or pin one of x1, x3 yourself (`lower` and `upper` at one",
+                       "value its bounds allow)."),
+                 fixed = TRUE, class = "choicer_unidentified_specification"),
+    "a dependence that the fit reports. Leave q out", fixed = TRUE,
+    class = "choicer_near_dependence")
+})
+
+test_that("a pin by hand that alone leaves the rest passing is judged along its own direction", {
+  # x2 = 1e12 s2 - x1 / 2 and x4 = 1e12 s4 - 2 w1 (bounded above at 0),
+  # each with a level of its own, are ill; x3 = w1 - 2 x1 (bounded below)
+  # and w1 (log-normal, free mean) make Mu_w1's dependence, which x3's bound
+  # holds. In the dependence that the check's pin of x4 takes out, a pin of
+  # x3 by hand would move x4, whose rounding would swamp it; but with x3
+  # pinned, the check's pins of x2 and x4 take out the rest, and x3's pin
+  # then moves only x1 and Mu_w1. So the stop offers it, with Mu_w1's, and
+  # names nothing to compute again. With x1 pinned, no pins of the rest pass
+  # (the fit stops again): the stop refuses it, by the rounding of the
+  # columns it moves in any dependence. On the stored values, x3 pinned at
+  # its bound or Mu_w1 pinned fits as with x2 and x4 computed again, and
+  # both reach one maximum (x3 at 0 would leave the shift exp(Mu_w1), which
+  # is positive, a negative effect to carry)
+  on.exit(set_omp_threads(2L), add = TRUE)
+  set_omp_threads(1L)
+  N <- 300L
+  J <- 3L
+  set.seed(11L)
+  d <- data.frame(id = rep(seq_len(N), each = J), alt = rep(seq_len(J), N))
+  n <- nrow(d)
+  s2 <- rep(stats::runif(N, 1, 2), each = J)
+  s4 <- rep(stats::runif(N, 1, 2), each = J)
+  d$x1 <- stats::rnorm(n)
+  d$w1 <- stats::rnorm(n)
+  d$x2 <- 1e12 * s2 - 0.5 * d$x1
+  d$x3 <- d$w1 - 2 * d$x1
+  d$x4 <- 1e12 * s4 - 2 * d$w1
+  b <- rep(exp(-0.3 + 0.4 * stats::rnorm(N)), each = J)
+  u <- 0.6 * d$x1 + b * d$w1 - log(-log(stats::runif(n)))
+  d$choice <- as.integer(stats::ave(u, d$id, FUN = function(v) v == max(v)))
+  fit <- function(d, ...) {
+    p <- prepare_mxl_data(d, "id", "alt", "choice", c("x1", "x2", "x3", "x4"), "w1")
+    id_fit(p, rc_mean = TRUE, rc_dist = 1L, keep_data = FALSE, ...)
+  }
+  msg <- tryCatch(suppressWarnings(fit(d, lower = c(x3 = -5), upper = c(x4 = 0))),
+                  error = conditionMessage)
+  expect_match(msg, paste("x3 is bounded, so it cannot absorb the pin; pinned by hand, x1 would",
+                          "leave x2, x4 in the utilities, whose values dwarf their variation within",
+                          "choice situations, at a scale where their rounding can swamp the pin. Pin",
+                          "one of x3, Mu_w1 yourself (`lower` and `upper` at one value its bounds",
+                          "allow; a large negative Mu_w1 makes its shift vanish), or drop the bounds."),
+               fixed = TRUE)
+  expect_no_match(msg, "compute", fixed = TRUE)
+  expect_error(suppressWarnings(fit(d, lower = c(x3 = -5, x1 = 0), upper = c(x4 = 0, x1 = 0))),
+               class = "choicer_unidentified_specification")
+  d2 <- d
+  d2$x2 <- -0.5 * d$x1 + 3 * s2
+  d2$x4 <- -2 * d$w1 + 3 * s4
+  ll <- numeric()
+  for (pins in list(list(lower = c(x3 = -5), upper = c(x3 = -5, x4 = 0)),
+                    list(lower = c(x3 = -5, Mu_w1 = 0), upper = c(x4 = 0, Mu_w1 = 0)))) {
+    res <- id_collect(do.call(fit, c(list(d), pins)))
+    expect_equal(res$value$loglik, id_collect(do.call(fit, c(list(d2), pins)))$value$loglik,
+                 tolerance = 1e-8)
+    ll <- c(ll, res$value$loglik)
+  }
+  expect_equal(ll[1L], ll[2L], tolerance = 1e-7)
+})
+
+test_that("the pins offered for after the computing pass once the columns named are computed again", {
+  # x2 = 1e15 + x (bounded above at -0.1), x5 = x (bounded below at 0) and
+  # w1 = 1e15 + x with a random coefficient of free mean: within situations
+  # each is x but for the rounding of 1e15. Both pins tried move an effect
+  # onto x2, whose bound holds it. x2 and w1 have the same rounding, so with
+  # both as they are neither swamps a pin of the other's parameter; with x2
+  # computed again alone, w1 would swamp a pin of x2 by hand (the fit that
+  # pins x2 and x5 ended in an optimizer failure, its log-likelihood 0.28
+  # above the clean fit's). So the stop names w1 too, in x5's paragraph as
+  # well, which offers that pin: with both computed again, the pins it
+  # offers fit as with w1 = x. x5's dependence lies among X's columns alone,
+  # so computed again, x2 can be a combination of x5 at its levels too,
+  # which prepare_mxl_data() drops: both paragraphs offer their pins for
+  # where the fit still stops
+  on.exit(set_omp_threads(2L), add = TRUE)
+  set_omp_threads(1L)
+  N <- 300L
+  J <- 3L
+  set.seed(270L)
+  d <- data.frame(id = rep(seq_len(N), each = J), alt = rep(seq_len(J), N))
+  n <- nrow(d)
+  s <- rep(stats::runif(N, 1, 2), each = J)
+  d$x <- stats::rnorm(n)
+  d$x1 <- stats::rnorm(n)
+  d$x2 <- 1e15 + d$x
+  d$x5 <- d$x
+  d$w1 <- 1e15 + d$x
+  u <- 0.5 * d$x1 - 0.7 * d$x + 0.4 * d$x * rep(stats::rnorm(N), each = J) -
+    log(-log(stats::runif(n)))
+  d$choice <- as.integer(stats::ave(u, d$id, FUN = function(v) v == max(v)))
+  fit <- function(d, ...) {
+    p <- prepare_mxl_data(d, "id", "alt", "choice", c("x1", "x2", "x5"), "w1")
+    id_fit(p, rc_mean = TRUE, keep_data = FALSE, ...)
+  }
+  bounds <- list(upper = c(x2 = -0.1), lower = c(x5 = 0))
+  msg <- tryCatch(suppressWarnings(do.call(fit, c(list(d), bounds))), error = conditionMessage)
+  expect_match(msg, paste("pinned by hand, x2 would leave its own column in the utilities, whose",
+                          "values dwarf its variation within choice situations"), fixed = TRUE)
+  expect_match(msg, paste("Leave x2, w1 out (which leaves no random coefficient: what remains is",
+                          "a multinomial logit, which run_mnlogit() fits), or compute them again",
+                          "from their sources without the large part that their values share",
+                          "within each choice situation, and then, where the fit still stops, pin",
+                          "one of x2, Mu_w1 yourself (`lower` and `upper` at one value its bounds",
+                          "allow); or drop the bounds, or pin Mu_w1 yourself (`lower` and `upper`",
+                          "at one value its bounds allow)."), fixed = TRUE)
+  expect_match(msg, paste("A pin of x5 at 0 could move the fit's maximum: x2 is bounded, so it",
+                          "cannot absorb the pin, and the pin would move its effect onto the",
+                          "coefficient of x2, whose values dwarf its variation within choice",
+                          "situations, at a scale where their rounding can swamp it. Leave x2, w1",
+                          "out (which leaves no random coefficient: what remains is a multinomial",
+                          "logit, which run_mnlogit() fits), or compute them again from their",
+                          "sources without the large part that their values share within each",
+                          "choice situation, and then, where the fit still stops, pin one of x2, x5",
+                          "yourself (`lower` and `upper` at one value its bounds allow); or drop the",
+                          "bounds."), fixed = TRUE)
+  # x2 alone computed again: w1's rounding would swamp a pin of x2 by hand
+  d2 <- d
+  d2$x2 <- d$x + 3 * s
+  expect_error(suppressWarnings(do.call(fit, c(list(d2), bounds))),
+               "pinned by hand, x2 would leave w1 in the utilities", fixed = TRUE,
+               class = "choicer_unidentified_specification")
+  # both computed again: x2 pinned at -0.1 and x5 at 0, as offered
+  pins <- list(upper = c(x2 = -0.1, x5 = 0), lower = c(x2 = -0.1, x5 = 0))
+  d2$w1 <- d$x + 5 * s
+  res <- id_collect(do.call(fit, c(list(d2), pins)))
+  expect_length(id_warnings(res), 0L)
+  expect_null(res$value$identification)
+  d2$w1 <- d$x
+  expect_equal(res$value$loglik, do.call(fit, c(list(d2), pins))$loglik, tolerance = 1e-8)
+})
+
+test_that("a stop offers its pins for where the fit still stops where the preparation can drop a column computed again", {
+  # The design above with X's columns in the order x1, x5, x2: Mu_w1's
+  # dependence is on x2 and Mu_w1, across X and W, but x5's lies among X's
+  # columns alone. Computed again as x2 = x, x2 is x5 at its levels too, and
+  # prepare_mxl_data() drops x2, the later column: a pin of x2 would then be
+  # of a parameter that is not there, and none is needed (x5's pin at 0
+  # holds). Mu_w1's paragraph offered its pins unhedged
+  on.exit(set_omp_threads(2L), add = TRUE)
+  set_omp_threads(1L)
+  N <- 300L
+  J <- 3L
+  set.seed(270L)
+  d <- data.frame(id = rep(seq_len(N), each = J), alt = rep(seq_len(J), N))
+  n <- nrow(d)
+  d$x <- stats::rnorm(n)
+  d$x1 <- stats::rnorm(n)
+  d$x2 <- 1e15 + d$x
+  d$x5 <- d$x
+  d$w1 <- 1e15 + d$x
+  u <- 0.5 * d$x1 - 0.7 * d$x + 0.4 * d$x * rep(stats::rnorm(N), each = J) -
+    log(-log(stats::runif(n)))
+  d$choice <- as.integer(stats::ave(u, d$id, FUN = function(v) v == max(v)))
+  prep <- function(d) prepare_mxl_data(d, "id", "alt", "choice", c("x1", "x5", "x2"), "w1")
+  msg <- tryCatch(suppressWarnings(id_fit(prep(d), rc_mean = TRUE, keep_data = FALSE,
+                                          upper = c(x2 = -0.1), lower = c(x5 = 0))),
+                  error = conditionMessage)
+  expect_match(msg, "and then, where the fit still stops, pin one of x2, Mu_w1 yourself",
+               fixed = TRUE)
+  expect_match(msg, "and then, where the fit still stops, pin one of x5, x2 yourself", fixed = TRUE)
+  expect_no_match(msg, "situation and then pin", fixed = TRUE)
+  d$x2 <- d$x
+  d$w1 <- d$x
+  expect_message(p <- prep(d), "dropped due to collinearity: x2", fixed = TRUE)
+  res <- id_collect(id_fit(p, rc_mean = TRUE, keep_data = FALSE, lower = c(x5 = 0)))
+  expect_identical(names(res$value$identification$pinned), "x5")
+})
+
+test_that("a stop names every column whose rounding would swamp a pin it offers, in any dependence that moves it", {
+  # Within situations x1 = x2 = 2a + b/2, x3 = x5 = b, x4 = (b - a)/2 and
+  # w1 = -2a + [alternative 2]/2, a log-normal coefficient of free mean; the
+  # values of x1, x2, x3, x5 and w1 dwarf that variation, and x4 is bounded
+  # above at -0.1, x3 at 0. Four dependences share x4 and Mu_w1: those of
+  # x5, x2 and x1 are held, x3's passes (the check pins x3, which takes its
+  # column out). Each held paragraph offers pins of x4 and Mu_w1 for after
+  # the computing, which x3's dependence moves onto x3, whose rounding would
+  # swamp them. No paragraph named x3: computing again the columns named,
+  # and pinning x5, Mu_w1 and x4 as offered, left x3's rounding at 0.49 of
+  # its effect, and the optimizer failed 60.5 log-likelihood units below the
+  # fit with x3 computed again too
+  on.exit(set_omp_threads(2L), add = TRUE)
+  set_omp_threads(1L)
+  N <- 300L
+  J <- 2L
+  set.seed(1L)
+  d <- data.frame(id = rep(seq_len(N), each = J), alt = rep(seq_len(J), N))
+  n <- nrow(d)
+  lv <- function() rep(stats::runif(N, 1, 2), each = J)
+  a <- stats::rnorm(n)
+  b <- stats::rnorm(n)
+  s <- replicate(5L, lv())
+  d$x1 <- 4e15 * s[, 1L] + 2 * a + 0.5 * b
+  d$x2 <- 1e15 * s[, 2L] + 2 * a + 0.5 * b
+  d$x3 <- 1.5e15 * s[, 3L] + b
+  d$x4 <- -0.5 * a + 0.5 * b
+  d$x5 <- 1e12 * s[, 4L] + b
+  d$w1 <- 1e15 * s[, 5L] + 0.5 * (d$alt == 2) - 2 * a
+  u <- 0.8 * a - 0.5 * b + 0.3 * (d$alt == 2) - log(-log(stats::runif(n)))
+  d$choice <- as.integer(stats::ave(u, d$id, FUN = function(v) v == max(v)))
+  # the columns computed again, with levels of their own
+  clean <- list(x1 = 2 * a + 0.5 * b + 3 * lv(), x2 = 2 * a + 0.5 * b + 3 * lv(),
+                x3 = b + 3 * lv(), x5 = b + 3 * lv(),
+                w1 = 0.5 * (d$alt == 2) - 2 * a + 3 * lv())
+  fit <- function(d, lower, upper) {
+    p <- prepare_mxl_data(d, "id", "alt", "choice", paste0("x", 1:5), "w1")
+    id_fit(p, rc_dist = 1L, rc_mean = TRUE, keep_data = FALSE, lower = lower, upper = upper)
+  }
+  msg <- tryCatch(suppressWarnings(fit(d, c(x2 = 0, x5 = -5), c(x3 = 0, x4 = -0.1))),
+                  error = conditionMessage)
+  expect_identical(lengths(gregexpr("Leave x1, x2, x3, x5, w1 out", msg, fixed = TRUE)), 3L)
+  expect_match(msg, paste("pinned by hand, each of x4, Mu_w1 would leave some of x1, x2, x3, x5,",
+                          "w1 in the utilities"), fixed = TRUE)
+  # all computed again, and one pin per paragraph, as offered
+  d2 <- d
+  for (k in names(clean)) d2[[k]] <- clean[[k]]
+  pins <- c(x5 = 0, Mu_w1 = 0, x4 = -0.1)
+  res <- id_collect(fit(d2, c(x2 = 0, pins), c(x3 = 0, pins)))
+  expect_identical(names(res$value$identification$pinned), "x2")
+  expect_false(any(vapply(res$warnings, inherits, NA, "choicer_near_dependence")))
+  expect_false(any(vapply(res$warnings, inherits, NA, "choicer_optimizer_failed")))
+  # x3 as it is: its rounding swamps the pins' effect
+  d2$x3 <- d$x3
+  res <- id_collect(fit(d2, c(x2 = 0, pins), c(x3 = 0, pins)))
+  expect_true(any(vapply(res$warnings, function(w) {
+    inherits(w, "choicer_near_dependence") && startsWith(conditionMessage(w), "x3 varies")
+  }, NA)))
+})
+
+test_that("a stop names no parameter for a direction that does not move its pivot", {
+  # .mxl_location_pins() holds such a direction with NA among the parameters
+  # whose columns' rounding would swamp its pin: the text names the others,
+  # and where there are none, says why the pin cannot hold the dependence
+  set.seed(3L)
+  N <- 100L
+  J <- 3L
+  d <- data.frame(id = rep(seq_len(N), each = J), alt = rep(seq_len(J), N))
+  n <- nrow(d)
+  d$k <- stats::rnorm(n)
+  d$x <- d$k
+  d$w <- 4e15 + d$k
+  d$choice <- as.integer(stats::ave(stats::rnorm(n), d$id, FUN = function(v) v == max(v)))
+  p <- prepare_mxl_data(d, "id", "alt", "choice", "x", "w")
+  chk <- id_check(p, rc_dist = 1L, rc_mean = TRUE)
+  x <- chk$location[[1L]]
+  expect_gt(length(x$swamped), 0L)
+  txt <- .ident_held_text(x, chk$sp)
+  x$swamped <- c(NA, x$swamped)
+  expect_identical(.ident_held_text(x, chk$sp), txt)
+  x$swamped <- NA_integer_
+  txt <- .ident_held_text(x, chk$sp)
+  expect_match(txt, paste0(chk$sp$names[x$pivot], "'s part in this dependence is within the ",
+                           "rounding of the columns' values, so a pin of it at 0 cannot hold ",
+                           "the dependence"), fixed = TRUE)
+  expect_no_match(txt, "\\bNA\\b", perl = TRUE)
+})
+
+test_that("a stop with no column of its own to compute again and no pin to offer names those that refused its pins", {
+  # Within situations x3 = 2 x1 + w1, w1 = x1 + 0.01 e, and x2, x4, x6 vary
+  # as x1, 2 w1 - x1 and w1 at values near 1e10; x1 is bounded and w1's
+  # coefficient is log-normal. No pin at 0 holds Mu_w1's dependence, and
+  # each pin by hand would leave some of x2, x4, x6 in the utilities, none
+  # of them in Mu_w1's own dependence; with them computed again a set of
+  # pins passes, so the paragraph offers no pin for after the computing. It
+  # named no column and offered no pin: "Pin  yourself"
+  on.exit(set_omp_threads(2L), add = TRUE)
+  set_omp_threads(1L)
+  N <- 200L
+  J <- 3L
+  set.seed(1L)
+  d <- data.frame(id = rep(seq_len(N), each = J), alt = rep(seq_len(J), N))
+  n <- nrow(d)
+  lv <- function() rep(stats::runif(N, 1, 2), each = J)
+  d$x1 <- stats::rnorm(n)
+  d$w1 <- d$x1 + 0.01 * stats::rnorm(n)
+  d$x3 <- 2 * d$x1 + d$w1
+  d$x2 <- 2e10 * lv() + d$x1
+  d$x4 <- 2e10 * lv() - d$x1 + 2 * d$w1
+  d$x6 <- 5e9 * lv() + d$w1
+  u <- 0.6 * d$x1 + 0.7 * d$w1 - log(-log(stats::runif(n)))
+  d$choice <- as.integer(stats::ave(u, d$id, FUN = function(v) v == max(v)))
+  prep <- function(d) prepare_mxl_data(d, "id", "alt", "choice", c("x1", "x2", "x3", "x4", "x6"), "w1")
+  fit <- function(p, lower) id_fit(p, rc_dist = 1L, rc_mean = TRUE, keep_data = FALSE, lower = lower)
+  p <- prep(d)
+  msg <- tryCatch(suppressWarnings(fit(p, c(x1 = -5, x4 = -5))), error = conditionMessage)
+  expect_match(msg, paste("pinned by hand, each of x1, x3, Mu_w1 would leave some of x2, x4, x6 in",
+                          "the utilities, whose values dwarf their variation within choice",
+                          "situations, at a scale where their rounding can swamp the pin. Leave",
+                          "x2, x4, x6 out, drop the bounds, or compute them again from their",
+                          "sources without the large part that their values share within each",
+                          "choice situation."), fixed = TRUE)
+  expect_no_match(msg, "Pin  yourself", fixed = TRUE)
+  # a held paragraph with neither says why, and that dropping the bounds
+  # would do where it would
+  chk <- id_check(p, rc_dist = 1L, rc_mean = TRUE, lower = c(x1 = -5, x4 = -5))
+  x <- Filter(function(x) chk$sp$names[x$pivot] == "Mu_w1", chk$location)[[1L]]
+  x$rough <- x$hand <- integer()
+  expect_match(.ident_held_text(x, chk$sp), "can swamp the pin. Drop the bounds.$")
+  x$free <- FALSE
+  expect_match(.ident_held_text(x, chk$sp), "can swamp the pin.$")
+  # computed again, with levels of their own, the fit pins what it can
+  d2 <- d
+  d2$x2 <- d$x1 + 3 * lv()
+  d2$x4 <- 2 * d$w1 - d$x1 + 3 * lv()
+  d2$x6 <- d$w1 + 3 * lv()
+  res <- id_collect(fit(prep(d2), c(x1 = -5, x4 = -5)))
+  expect_setequal(names(res$value$identification$pinned), c("x1", "x4", "x6", "Mu_w1"))
+  # computed again as the combinations that they are, prepare_mxl_data()
+  # drops them, and the fit stops on the dependence that remains, naming its
+  # pins
+  d2$x2 <- d$x1
+  d2$x4 <- 2 * d$w1 - d$x1
+  d2$x6 <- d$w1
+  expect_message(p2 <- prep(d2), "dropped due to collinearity: x2, x4, x6", fixed = TRUE)
+  expect_error(suppressWarnings(fit(p2, c(x1 = -5))), "Pin one of x1, x3, Mu_w1 yourself",
+               fixed = TRUE, class = "choicer_unidentified_specification")
+})
+
+test_that("a column whose values dwarf its variation in a spread dependence is not to be centered", {
+  # w1 = 1e15 + x next to w2 = x, random coefficients of mean zero: within
+  # situations w1 is w2 but for the rounding of 1e15, so Sigma_11 - Sigma_22
+  # is flat and the fit stops. Centered within situations, w1 kept that
+  # rounding (3.5% of x's variation), and the fit read Sigma from it with no
+  # warning: the warning says to leave w1 out or compute it again, not to
+  # subtract a value per situation. A column whose values dwarf its
+  # variation outside the dependence keeps that advice
+  on.exit(set_omp_threads(2L), add = TRUE)
+  set_omp_threads(1L)
+  set.seed(11L)
+  N <- 300L
+  J <- 3L
+  d <- data.frame(id = rep(seq_len(N), each = J), alt = rep(seq_len(J), N))
+  n <- nrow(d)
+  d$x <- stats::rnorm(n)
+  d$z <- stats::rnorm(n)
+  d$price <- stats::runif(n, 1, 3)
+  d$w1 <- 1e15 + d$x
+  d$w2 <- d$x
+  u <- rep(stats::rnorm(N, 1, 0.8), each = J) * d$x - d$price
+  d$choice <- as.integer(stats::ave(u - log(-log(stats::runif(n))), d$id,
+                                    FUN = function(v) v == max(v)))
+  for (rcc in c(FALSE, TRUE)) {
+    p <- prepare_mxl_data(d, "id", "alt", "choice", "price", c("w1", "w2"),
+                          rc_correlation = rcc)
+    expect_warning(
+      expect_error(id_fit(p, keep_data = FALSE),
+                   "The random coefficients' covariance is not identified",
+                   fixed = TRUE, class = "choicer_unidentified_specification"),
+      paste("Within situations, w1 varies as a combination of other columns but for this",
+            "rounding, a dependence that the fit reports. Leave w1 out (which drops its random",
+            "coefficient's spread too), or compute it again"),
+      fixed = TRUE, class = "choicer_near_dependence")
+  }
+  d$w1 <- 1e15 + d$z
+  d$w2 <- 1e15 + d$x
+  d$w3 <- d$x
+  p <- prepare_mxl_data(d, "id", "alt", "choice", "price", c("w1", "w2", "w3"),
+                        rc_correlation = TRUE)
+  msg <- character()
+  withCallingHandlers(
+    tryCatch(id_fit(p, keep_data = FALSE), choicer_unidentified_specification = function(e) NULL),
+    choicer_near_dependence = function(w) {
+      msg <<- c(msg, conditionMessage(w))
+      invokeRestart("muffleWarning")
+    })
+  expect_length(msg, 1L)
+  expect_match(msg, paste("Subtracting from w1 any one value per choice situation (its mean",
+                          "there, say) leaves the model as it is and removes them. Within",
+                          "situations, w2 varies as a combination of other columns"),
+               fixed = TRUE)
+})
+
+test_that("the warning on such columns says how each enters its dependence", {
+  sp <- list(w_names = c("w1", "w2"))
+  txt <- .ident_ill_text(c(x2 = 4.8e-16, w2 = 4.6e-15), c(w2 = "lone", x2 = "comb"), sp)
+  expect_match(txt, paste("Within situations, x2 varies as a combination of other columns, and w2",
+                          "takes one value, but for this rounding, dependences that the fit",
+                          "reports. Leave x2, w2 out (which drops the spread of the random",
+                          "coefficient on w2 too), or compute them again"),
+               fixed = TRUE)
+  # left out, the only column of W takes the only random coefficient with
+  # it: what remains is a multinomial logit, which run_mxlogit() does not fit
+  txt <- .ident_ill_text(c(x2 = 4.8e-16, w2 = 4.6e-15), c(w2 = "lone", x2 = "comb"),
+                         list(w_names = "w2"))
+  expect_match(txt, paste("Leave x2, w2 out (which leaves no random coefficient: what remains is",
+                          "a multinomial logit, which run_mnlogit() fits), or compute them again"),
+               fixed = TRUE)
+  txt <- .ident_ill_text(c(w = 1e-15), c(w = "alt"))
+  expect_match(txt, paste("Within situations, w varies only as the constants do but for this",
+                          "rounding, a dependence that the fit reports. Leave w out, or compute",
+                          "it again"),
+               fixed = TRUE)
+})
+
 test_that("a near dependence warns and pins nothing: the fit is the unchecked one", {
   # x and xa = x + age + 2^-24 z: within situations xa is x but for 2^-24 z,
   # more than rounding, so the model is the one with x and z. Its fits are
@@ -689,7 +1755,9 @@ test_that("the bounds decide which parameter of a location dependence is pinned,
   # a bound on the parameter that would absorb the pin: no pin at 0 is
   # neutral, so the fit stops, saying how to pin one by hand
   expect_error(id_fit(p, lower = c(xa = 1)),
-               "A pin of x at 0 could move the fit's maximum: xa is bounded, so it cannot absorb the pin. Pin one of x, xa yourself",
+               paste("A pin of x at 0 could move the fit's maximum: xa is bounded, so it cannot",
+                     "absorb the pin. Pin one of x, xa yourself (`lower` and `upper` at one value",
+                     "its bounds allow), or drop the bounds."),
                fixed = TRUE)
   expect_error(id_fit(p, lower = c(xa = 1)), class = "choicer_unidentified_specification")
   # a user's own pin of one of them is the normalization
@@ -727,7 +1795,8 @@ test_that("a log-normal coefficient's shift is positive: it absorbs a pin only u
   expect_error(fit(p, upper = c(x = 0)),
                "A pin of Mu_x at 0 could move the fit's maximum: x is bounded, so it cannot absorb the pin",
                fixed = TRUE)
-  expect_error(fit(p, upper = c(x = 0)), "A large negative Mu_x makes its shift vanish",
+  expect_error(fit(p, upper = c(x = 0)),
+               "at one value its bounds allow; a large negative Mu_x makes its shift vanish)",
                fixed = TRUE)
   # and so it does
   res <- id_collect(fit(p, lower = c(Mu_x = -30), upper = c(x = 0, Mu_x = -30)))
@@ -802,6 +1871,33 @@ test_that("the search for pins that the others absorb reaches them among many co
   expect_true(all(vapply(loc, function(x) !x$fixed && !length(x$stuck), NA)))
 })
 
+test_that("sets of pivots whose system the doubles cannot solve are passed over", {
+  # random spaces with nearly parallel rows (1e-13 to 1e-9 apart) and rows of
+  # three orders of size: a set of pivots that the search tries can give a
+  # system whose reciprocal condition is below epsilon, though the space's is
+  # fine, and solve() refused it (9e-17 and 1.5e-16 here)
+  for (seed in c(128L, 214L)) {
+    set.seed(seed)
+    p <- sample(6:12, 1L)
+    k <- sample(2:min(5L, p - 2L), 1L)
+    B <- matrix(stats::rnorm(p * k), p, k)
+    for (j in seq_len(sample(1:3, 1L))) {
+      i <- sample(p, 2L)
+      B[i[2L], ] <- B[i[1L], ] * sample(c(1, -2, 0.5), 1L) +
+        10^stats::runif(1L, -13, -9) * stats::rnorm(k)
+    }
+    null <- qr.Q(qr(B * 10^stats::runif(p, -3, 0)))
+    sp <- list(lower = rep(-Inf, p), upper = rep(Inf, p), idx = list(mu = integer()),
+               rc_dist = integer(), solved = NULL, priority = sample(p))
+    b <- sample(p, sample(1:(p - 1L), 1L))
+    sp$lower[b] <- sample(c(-5, 0), length(b), TRUE)
+    ill <- numeric(p)
+    i <- sample(p, sample(0:3, 1L))
+    ill[i] <- 10^stats::runif(length(i), -7, -3)
+    expect_length(.mxl_location_pins(id_space(null), sp, ill), k)
+  }
+})
+
 test_that("a column with one value per alternative is pinned, the constants absorbing it", {
   d <- id_panel(21L)
   p <- prepare_mxl_data(d, "id", "alt", "choice", c("x", "q"), "w", person_col = "person")
@@ -817,6 +1913,60 @@ test_that("a column with one value per alternative is pinned, the constants abso
   p <- prepare_mxl_data(d, "id", "alt", "choice", c("x", "w"), "w", person_col = "person")
   res <- id_collect(id_fit(p, rc_mean = TRUE, control = list(maxeval = 200L)))
   expect_identical(res$value$pinned, c(Mu_w = 3L))
+})
+
+test_that("a pin's direction moves the columns that a pinned constant links to it", {
+  # y takes one value per alternative and enters twice, as y and as Mu_y,
+  # and the constants absorb each. Bounded away from 0, y cannot be pinned,
+  # so ASC_2 is; Mu_y's direction, ASC_2 held at 0, moves y, which stops the
+  # fit. Each pin's moves leave every situation's utility differences as
+  # they are
+  set.seed(3)
+  N <- 200L
+  d <- data.frame(id = rep(seq_len(N), each = 2L), alt = rep(1:2, N))
+  d$x <- stats::rnorm(2 * N)
+  d$y <- c(0.4, -1.3)[d$alt]
+  d$choice <- as.integer(d$alt == rep(sample.int(2L, N, TRUE), each = 2L))
+  p <- prepare_mxl_data(d, "id", "alt", "choice", c("x", "y"), "y")
+  nm <- c("x", "y", "Mu_y", "L_11", "ASC_2")
+  val <- cbind(p$X, Mu_y = p$W[, "y"], L_11 = 0, ASC_2 = p$alt_idx == 2L)[, nm]
+  for (lower in list(c(y = 0.2), c(y = 0.2, ASC_2 = 0))) {
+    chk <- id_check(p, rc_mean = TRUE, lower = lower)
+    expect_setequal(nm[vapply(chk$location, `[[`, 1L, "pivot")], c("Mu_y", "ASC_2"))
+    for (e in chk$location) {
+      expect_true("y" %in% nm[e$support])
+      expect_true("y" %in% nm[e$stuck])
+      m <- drop(val[, e$support, drop = FALSE] %*% e$v)
+      expect_lt(max(tapply(m, rep(seq_along(p$M), p$M), function(z) diff(range(z)))), 1e-12)
+    }
+  }
+  expect_error(id_fit(p, rc_mean = TRUE, lower = c(y = 0.2)), fixed = TRUE,
+               "Mu_y is not identified: within every choice situation its column is a combination of the column of y")
+})
+
+test_that("a column with one value per alternative but for rounding is pinned, whatever comes first", {
+  # q is computed through w: alternatives 1 and 3 hold its rounding, about
+  # 1e-16, beside the -2 and -1 of 2 and 4. Read against the largest values
+  # of its situation, a row's rounding is rounding whichever alternative
+  # comes first; against its own values and its first row's alone, it was
+  # all the variation there is where alternative 1 comes first
+  set.seed(7)
+  N <- 300L
+  J <- 4L
+  d <- data.frame(id = rep(seq_len(N), each = J), alt = rep(seq_len(J), N))
+  d$x <- stats::rnorm(nrow(d))
+  d$w <- stats::rnorm(nrow(d))
+  d$q <- d$w - ((d$w + c(1, 1, -1, 2)[d$alt]) + c(-1, 1, 1, -1)[d$alt])
+  d$choice <- as.integer(d$alt == rep(sample.int(J, N, TRUE), each = J))
+  expect_gt(sum(d$q[d$alt == 1L] != 0), N / 4)
+  expect_lt(max(abs(d$q[d$alt %in% c(1L, 3L)])), 1e-15)
+  for (code in list(1:4, c(3L, 1L, 4L, 2L))) {
+    e <- transform(d, alt = code[alt])
+    e <- e[order(e$id, e$alt), ]
+    chk <- id_check(prepare_mxl_data(e, "id", "alt", "choice", c("x", "q"), "w"))
+    expect_identical(vapply(chk$location, `[[`, 1L, "pivot"), 2L)
+    expect_null(chk$near)
+  }
 })
 
 test_that("what the constants absorb is read by blocks, as the joint summary has it", {
@@ -910,6 +2060,43 @@ test_that("groups of alternatives that share no situation get one constant pinne
   # concentrated constants are solved, not bounded: the fit stops
   expect_error(id_fit(p, concentrate_out_asc = "profile_likelihood"),
                "cannot be pinned: fit without concentrate_out_asc")
+})
+
+test_that("a market of its own is settled with its bounds when no column is free", {
+  # binary markets (1, 2), (3, 4) and (5, 6), x and the spread fixed: each
+  # group's constants have no common level with the reference's, and no
+  # free column shares their problem
+  mk <- function(G, seed) {
+    set.seed(seed)
+    N <- 80L * G
+    d <- data.frame(id = rep(seq_len(N), each = 2L))
+    d$alt <- 2L * ((d$id - 1L) %/% 80L) + rep(1:2, N)
+    d$w <- stats::rnorm(nrow(d))
+    d$x <- stats::rnorm(nrow(d))
+    d$choice <- as.integer(rep(1:2, N) == rep(sample(1:2, N, TRUE), each = 2L))
+    d
+  }
+  fixed <- c(x = 0, L_11 = -3)
+  fit <- function(d, upper, ...) {
+    run_mxlogit(d, "id", "alt", "choice", "x", "w", S = 20L, lower = fixed,
+                upper = c(fixed, upper), ...)
+  }
+  # both of the second market's constants bounded: a pin of one at 0 would
+  # need the other to absorb it, past its bound
+  d <- mk(2L, 708L)
+  expect_error(suppressMessages(fit(d, c(ASC_3 = 0, ASC_4 = 0))),
+               class = "choicer_unidentified_specification",
+               "A pin of ASC_4 at 0 could move the fit's maximum: ASC_3 is bounded")
+  # one bounded constant in each of two markets: it is pinned at its bound,
+  # the other absorbing it, and the fit is the unchecked one
+  d <- mk(3L, 709L)
+  f <- suppressMessages(suppressWarnings(fit(d, c(ASC_3 = 0, ASC_5 = 0)),
+                                         classes = "choicer_unidentified_specification"))
+  expect_setequal(names(f$identification$pinned), c("ASC_3", "ASC_5"))
+  expect_equal(unname(f$identification$aliases$ASC_3), c(1, 1))
+  expect_equal(unname(f$identification$aliases$ASC_5), c(1, 1))
+  g <- suppressMessages(suppressWarnings(fit(d, c(ASC_3 = 0, ASC_5 = 0), identification = "none")))
+  expect_equal(f$loglik, g$loglik, tolerance = 1e-8)
 })
 
 test_that("a group of constants is settled with the columns, whatever their number", {
@@ -1074,6 +2261,81 @@ test_that("random coefficients on nearly collinear columns warn and fit; exact o
   }
 })
 
+test_that("a covariance that the units reveal only by a small weight warns and fits", {
+  # binary situations whose differences of (w1, w2) are (1, 0), (0, 1) and
+  # (1, e): the first two give the variances, the third
+  # Sigma_11 + 2 e Sigma_21 + e^2 Sigma_22, so Sigma_21 with a weight of 2e.
+  # At e = 2^-26 that is more than rounding can account for; at 2^-60 it is
+  # not. The fits are compared bit for bit, on one thread.
+  on.exit(set_omp_threads(2L), add = TRUE)
+  set_omp_threads(1L)
+  mk <- function(e) {
+    set.seed(5L)
+    N <- 300L
+    d <- data.frame(id = rep(seq_len(N), each = 2L), alt = rep(1:2, N))
+    g <- rep((seq_len(N) - 1L) %% 3L + 1L, each = 2L)
+    two <- d$alt == 2L
+    d$w1 <- ifelse(two, c(1, 0, 1)[g], 0)
+    d$w2 <- ifelse(two, c(0, 1, e)[g], 0)
+    d$x <- stats::rnorm(nrow(d))
+    d$choice <- as.integer(d$alt == rep(sample(1:2, N, TRUE), each = 2L))
+    prepare_mxl_data(d, "id", "alt", "choice", "x", c("w1", "w2"), rc_correlation = TRUE)
+  }
+  p <- mk(2^-26)
+  chk <- id_check(p)
+  expect_identical(chk$n_spread, 0L)
+  expect_lt(chk$weak$size, 1e-7)
+  expect_gt(chk$weak$size, 2^-30)
+  res <- id_collect(id_fit(p, 10L, control = list(maxeval = 20L)))
+  weak <- Filter(function(w) inherits(w, "choicer_near_dependence"), res$warnings)
+  expect_length(weak, 1L)
+  expect_match(conditionMessage(weak[[1L]]), fixed = TRUE, paste0(
+    "The choice situations reveal Sigma_21 (Sigma_<i><j> numbers the columns of W: 1 = w1, 2 = w2) ",
+    "only through forms of their differences of W that weigh it by "))
+  g <- id_fit(p, 10L, control = list(maxeval = 20L), identification = "none")
+  expect_identical(res$value$loglik, g$loglik)
+  # what rounding can account for reveals nothing: a weight 2e of 2^-39
+  # still warns, one of 2^-47 is the fit's rounding
+  chk <- id_check(mk(2^-40))
+  expect_identical(chk$n_spread, 0L)
+  expect_false(is.null(chk$weak))
+  for (e in c(2^-48, 2^-60)) {
+    chk <- id_check(mk(e))
+    expect_identical(chk$n_spread, 1L)
+    expect_null(chk$weak)
+  }
+})
+
+test_that("a covariance revealed by a small weight is judged on every unit, whatever their order", {
+  # 66 binary situations whose differences of (w1, w2) are (1, 0), (0, 1)
+  # and (1, 2^-26), and 240 that are (1, 1), which reveal Sigma_21 by a
+  # weight of 2: whether these come first or last, the check reads them,
+  # and finds nothing weak (it once stopped at full rank, after the first
+  # 64 units); without them, Sigma_21 is weak
+  e <- 2^-26
+  mk <- function(types) {
+    set.seed(5L)
+    N <- length(types)
+    d <- data.frame(id = rep(seq_len(N), each = 2L), alt = rep(1:2, N))
+    g <- rep(types, each = 2L)
+    two <- d$alt == 2L
+    d$w1 <- ifelse(two, c(1, 0, 1, 1)[g], 0)
+    d$w2 <- ifelse(two, c(0, 1, e, 1)[g], 0)
+    d$x <- stats::rnorm(nrow(d))
+    d$choice <- as.integer(d$alt == rep(sample(1:2, N, TRUE), each = 2L))
+    prepare_mxl_data(d, "id", "alt", "choice", "x", c("w1", "w2"), rc_correlation = TRUE)
+  }
+  abc <- rep(1:3, 22L)
+  for (types in list(c(abc, rep(4L, 240L)), c(rep(4L, 240L), abc))) {
+    chk <- id_check(mk(types))
+    expect_identical(chk$n_spread, 0L)
+    expect_null(chk$weak)
+  }
+  chk <- id_check(mk(rep(1:3, 100L)))
+  expect_identical(chk$n_spread, 0L)
+  expect_false(is.null(chk$weak))
+})
+
 test_that("the spread stop writes the flat direction in the columns' own units", {
   # Half the situations vary along (w1, c w1), half along w1 alone: they
   # reveal Sigma_11 and 2 c Sigma_21 + c^2 Sigma_22, so the likelihood is
@@ -1096,6 +2358,10 @@ test_that("the spread stop writes the flat direction in the columns' own units",
                fixed = TRUE)
   expect_error(id_fit(sim(1000)), "no choice situation reveals Sigma_21 - 0.002 Sigma_22 (",
                fixed = TRUE)
+  # two significant digits, unpadded: a coefficient that shows as 1 is left
+  # out, also where it is not within 1e-3 of 1
+  expect_identical(.ident_sigma_text(c(1, 0, -0.998), c(0, 0)), "Sigma_11 - Sigma_22")
+  expect_identical(.ident_sigma_text(c(1, 0, -0.5), c(0, 0)), "Sigma_11 - 0.5 Sigma_22")
 })
 
 test_that("the pins of the Cholesky factor count at their values, one row against another", {
@@ -1528,7 +2794,8 @@ test_that("along a location direction every draw's likelihood is flat, along a s
   p <- id_collect(prepare_mxl_data(d, "id", "alt", "choice", c("x", "xa"), c("w1", "w2"),
                                    rc_correlation = TRUE))$value
   expect_error(id_fit(p), "no choice situation reveals Sigma_21 (Sigma_<i><j> numbers", fixed = TRUE)
-  expect_error(id_fit(p), "along it the likelihood is flat, but for simulation error", fixed = TRUE)
+  expect_error(id_fit(p), "along it the likelihood is flat, but for that rounding and simulation error",
+               fixed = TRUE)
   theta <- function(b, rho) c(b, 0, rho, log(1 - rho^2) / 2)  # both variances 1
   moves <- vapply(c(5L, 2000L), function(S) {
     eta <- get_halton_normals(S, N, 2L)
@@ -1621,6 +2888,225 @@ test_that("a wide diagonal model costs the check what its parameters do", {
   expect_length(chk$fixes$pins, 0L)
   expect_match(.ident_spread_text(chk, "choice situation"), fixed = TRUE,
                "Fix: leave w7, w8, w9, w10, w11 and 53 more out of `random_var_cols`.")
+})
+
+test_that("a wide full factor's forms count beyond rounding, on cross-sections and panels", {
+  # Random columns reveal every entry of Sigma: the cross-section's 600 forms
+  # over 528 entries have a smallest singular value of 0.009 of their
+  # largest, and each decision maker's 30 rows have rank 24, so that one
+  # alone reveals Sigma. The forms' errors used to compound, column by column
+  # of the pooled basis and vector by vector of a decision maker's own, and
+  # the check stopped these fits over 43 and 29 flat directions
+  mk <- function(K, P, T) {
+    set.seed(3L)
+    J <- 4L
+    N <- P * T
+    list(X = matrix(stats::rnorm(N * J), dimnames = list(NULL, "x")),
+         W = matrix(stats::rnorm(N * J * K), ncol = K, dimnames = list(NULL, paste0("w", 1:K))),
+         alt_idx = rep(seq_len(J), N), M = rep(J, N), N = N, Ti = if (T > 1L) rep(T, P),
+         weights = rep(1, N), include_outside_option = FALSE, rc_correlation = TRUE,
+         alt_mapping = data.table::data.table(alt_int = seq_len(J), alt = seq_len(J)))
+  }
+  for (p in list(mk(32L, 100L, 1L), mk(24L, 30L, 10L))) {
+    chk <- id_check(p)
+    expect_length(chk$location, 0L)
+    expect_identical(chk$n_spread, 0L)
+  }
+})
+
+test_that("the triangle's rows turn with the basis's vectors", {
+  # r1 is x2 but for 1e-8 along x4, within its error of 1e-6; r2 and r3 are
+  # exact and span x2 and x3, so a third direction, toward x4, is r1's
+  # rounding alone. Made orthogonal to the basis again, a vector turns its
+  # sign where its first coordinate is zero (x1 is in no row). Read in three
+  # calls, r2's vector turned but its row of the triangle did not: r3,
+  # 1.2 r1 - r2 but for rounding, was read as r2 alone, its residual's error
+  # lost r1's, and the third direction went in
+  rows <- rbind(c(0, 1, 0, 1e-8), c(0, 0.6, 0.8, 0), c(0, 0.6, -0.8, 0))
+  err <- c(1e-6, 1e-14, 1e-14)
+  for (calls in list(list(1L, 2L, 3L), list(1L, 2:3), list(1:3))) {
+    B <- matrix(0, 4L, 0L)
+    st <- .forms_state(B)
+    for (i in calls) B <- .grow_forms(B, rows[i, , drop = FALSE], err[i], st)
+    expect_identical(ncol(B), 2L)
+  }
+})
+
+test_that("a flat entry of Sigma stays flat where the basis's vectors turn", {
+  # w2 and w4 vary together only by rounding: in the first 64 situations w4
+  # moves by k ulps of 1e6 (the check allows some 245). These reveal
+  # Sigma_22; the next 612, nearly parallel to them, Sigma_22 with a little
+  # of Sigma_23 and Sigma_33 either way; the last 500 every entry but
+  # Sigma_42. Until w1 varies, the basis's vectors have a zero first
+  # coordinate and turn when made orthogonal again: with the triangle's rows
+  # unturned, one ulp went in as Sigma_42's direction, and the fit ran
+  mk <- function(k) {
+    set.seed(11L)
+    along <- function(a, z) c(0, cos(a), sin(a), 0) * z
+    W <- c(
+      lapply(1:64, function(i) {
+        rbind(c(0, 0, 0, 1e6), c(0, stats::rnorm(1), 0, 1e6 + sample(c(-1, 1), 1) * k * 2^-33))
+      }),
+      lapply(1:512, function(i) rbind(numeric(4), along(0.005, stats::rnorm(1)))),
+      lapply(1:100, function(i) rbind(numeric(4), along(-0.005, stats::rnorm(1)))),
+      lapply(1:100, function(i) {
+        rbind(numeric(4), along(1, stats::rnorm(1)), along(1, stats::rnorm(1)))
+      }),
+      lapply(1:400, function(i) {
+        pr <- list(c(1, 2), c(1, 3), c(1, 4), c(3, 4))[[(i - 1) %% 4 + 1]]
+        r1 <- r2 <- r3 <- numeric(4)
+        r1[pr[1]] <- stats::rnorm(1)
+        r2[pr[2]] <- stats::rnorm(1)
+        r3[pr] <- stats::rnorm(2)
+        rbind(numeric(4), r1, r2, r3)
+      }))
+    M <- vapply(W, nrow, 0L)
+    W <- do.call(rbind, W)
+    colnames(W) <- paste0("w", 1:4)
+    list(X = matrix(stats::rnorm(nrow(W)), dimnames = list(NULL, "x")), W = W,
+         alt_idx = sequence(M), M = M, N = length(M), Ti = NULL, weights = rep(1, length(M)),
+         include_outside_option = FALSE, rc_correlation = TRUE,
+         alt_mapping = data.table::data.table(alt_int = 1:4, alt = 1:4))
+  }
+  for (k in 0:2) expect_identical(id_check(mk(k))$n_spread, 1L)
+})
+
+test_that("the triangle's columns are held to their errors together", {
+  # two rows, each 0.79 of its error from one exact row: alone, each would
+  # be a column with an error of 0.9, but the exact rows can have rank 1,
+  # and the errors' squares would sum to 1.62
+  e <- 1e-6
+  B <- matrix(0, 3L, 0L)
+  st <- .forms_state(B)
+  B <- .grow_forms(B, rbind(c(1, 0, 0), c(0, 1, 0)) * e / 0.9, c(e, e), st)
+  expect_identical(ncol(B), 1L)
+  expect_lt(sum(st$err^2), 1)
+})
+
+test_that("the pooled bound counts what the triangle's bounds lose, and only that", {
+  # 400 unit rows in 40 dimensions, each within 0.05 of its exact value: the
+  # triangle's bounds reach 1 before 40 columns, where the rows over their
+  # errors have a smallest singular value well above the root of the sum of
+  # their errors' squares
+  set.seed(3L)
+  rows <- matrix(stats::rnorm(400 * 40), 400)
+  rows <- rows / sqrt(rowSums(rows^2))
+  run <- function(rows) {
+    B <- matrix(0, 40L, 0L)
+    st <- .forms_state(B)
+    for (i in split(seq_len(400), rep(1:20, each = 20))) {
+      B <- .grow_forms(B, rows[i, , drop = FALSE], rep(0.05, 20), st, 40 - ncol(B))
+    }
+    B <- .forms_pool_end(B, st, 40)
+    list(B = B, st = st)
+  }
+  a <- run(rows)
+  k <- ncol(a$st$R)
+  expect_true(is.finite(a$st$pool$at))
+  expect_lt(k, 40L)
+  expect_identical(ncol(a$B), 40L)
+  expect_true(all(is.na(a$st$err[-seq_len(k)])))
+  # the last coordinate within the rows' errors: the exact rows can all lie
+  # in the first 39 dimensions, and neither bound counts a 40th. Each column
+  # that the triangle put in is within its error of the exact rows' span,
+  # so of those 39 dimensions, and the flat direction is mostly the 40th
+  rows[, 40] <- 0.045 * sign(stats::rnorm(400))
+  b <- run(rows)
+  k <- ncol(b$st$R)
+  expect_identical(ncol(b$B), 39L)
+  expect_true(all(abs(b$B[40, seq_len(k)]) <= b$st$err[seq_len(k)]))
+  expect_gt(abs(.complement(b$B)[40, 1]), 0.5)
+})
+
+test_that("the pooled bound counts the exact columns that the basis starts with", {
+  # two exact columns, then 400 rows in the other 38 dimensions, each within
+  # 0.05 of its exact value: the triangle's bounds stop it short, and the
+  # pooled bound, its sums started with the two columns, counts all 40; with
+  # the rows alone it would count 38
+  set.seed(3L)
+  rows <- cbind(0, 0, matrix(stats::rnorm(400 * 38), 400))
+  rows <- rows / sqrt(rowSums(rows^2))
+  B <- diag(40L)[, 1:2]
+  st <- .forms_state(B)
+  for (i in split(seq_len(400), rep(1:20, each = 20))) {
+    B <- .grow_forms(B, rows[i, , drop = FALSE], rep(0.05, 20), st, 40 - ncol(B))
+  }
+  B <- .forms_pool_end(B, st, 40)
+  expect_true(is.finite(st$pool$at))
+  expect_lt(ncol(st$R), 38L)
+  expect_identical(ncol(B), 40L)
+  expect_identical(B[, 1:2], diag(40L)[, 1:2])
+})
+
+test_that("the pooled sums leave out the forms within their error of zero", {
+  B <- matrix(0, 3L, 0L)
+  st <- .forms_state(B)
+  R <- cbind(c(1, 0, 0), c(0, 1e-9, 0))
+  .forms_pool_add(st, R, sqrt(colSums(R^2)), c(1e-12, 1e-6))
+  pl <- st$pool
+  expect_identical(pl$m, 1)
+  expect_identical(pl$rows, 1L)
+  expect_equal(pl$G[1L, 1L], pl$cap^2)
+  expect_identical(sum(pl$G != 0), 1L)
+})
+
+test_that("the pooled sums are added in place, on the lower triangle alone", {
+  set.seed(4L)
+  for (p in c(1L, 5L, 127L, 128L, 129L, 300L)) for (n in c(1L, 7L)) {
+    Y <- matrix(stats::rnorm(p * n), p)
+    G <- matrix(stats::rnorm(p * p), p)
+    # a copy: `G0 <- G` would share G's memory, and change with it
+    G0 <- G + 0
+    .ident_add_outer(G, Y)
+    lo <- lower.tri(G, diag = TRUE)
+    expect_equal(G[lo], (G0 + tcrossprod(Y))[lo], tolerance = 1e-13)
+    expect_identical(G[!lo], G0[!lo])
+  }
+  G <- matrix(as.numeric(1:9), 3L)
+  .ident_fill_upper(G)
+  expect_identical(G, matrix(c(1, 2, 3, 2, 5, 6, 3, 6, 9), 3L))
+  # anything but a double matrix would be converted, and the copy changed
+  expect_error(.ident_add_outer(matrix(0L, 2L, 2L), matrix(1, 2L, 1L)), "double matrix")
+  expect_error(.ident_fill_upper(matrix(0L, 2L, 2L)), "double matrix")
+  expect_error(.ident_add_outer(matrix(0, 2L, 2L), matrix(1, 3L, 1L)), "non-conformable")
+})
+
+test_that("wide panels whose columns sit far above their spread keep every direction", {
+  # half of 32 columns 1e9 above a spread of 1: in each person's 20 rows the
+  # forms' rounding bounds are loose, and the triangle alone left 31 of
+  # Sigma's directions flat; the forms together determine them all
+  set.seed(2L)
+  K <- 32L
+  N <- 200L
+  W <- matrix(stats::rnorm(N * 3L * K), ncol = K, dimnames = list(NULL, paste0("w", 1:K)))
+  W[, 1:16] <- W[, 1:16] + 1e9
+  p <- list(X = matrix(stats::rnorm(N * 3L), dimnames = list(NULL, "x")), W = W,
+            alt_idx = rep(1:3, N), M = rep(3L, N), N = N, Ti = rep(10L, 20L),
+            weights = rep(1, N), include_outside_option = FALSE, rc_correlation = TRUE,
+            alt_mapping = data.table::data.table(alt_int = 1:3, alt = 1:3))
+  chk <- id_check(p)
+  expect_identical(chk$n_spread, 0L)
+  expect_null(chk$weak)
+})
+
+test_that("thin cross-sections whose columns sit far above their spread keep every direction", {
+  # half of 40 columns 1e8 above a spread of 1, a situation of three
+  # alternatives a person: the 900 forms barely outnumber Sigma's 820
+  # entries. Summed only from where the triangle first held a row back,
+  # they left 25 of its directions flat; summed from the first form, they
+  # determine them all, the least by some 24 times the rounding's bound
+  set.seed(1L)
+  K <- 40L
+  N <- 300L
+  W <- matrix(stats::rnorm(N * 3L * K), ncol = K, dimnames = list(NULL, paste0("w", 1:K)))
+  W[, 1:20] <- W[, 1:20] + 1e8
+  p <- list(X = matrix(stats::rnorm(N * 3L), dimnames = list(NULL, "x")), W = W,
+            alt_idx = rep(1:3, N), M = rep(3L, N), N = N, Ti = rep(1L, N),
+            weights = rep(1, N), include_outside_option = FALSE, rc_correlation = TRUE,
+            alt_mapping = data.table::data.table(alt_int = 1:3, alt = 1:3))
+  chk <- id_check(p)
+  expect_identical(chk$n_spread, 0L)
+  expect_null(chk$weak)
 })
 
 test_that("what the units' laws take from Sigma is read entry by entry", {
@@ -1863,20 +3349,33 @@ test_that("predictions on data that break a pinned dependence warn", {
   expect_warning(predict(f, type = "shares", newdata = alone), class = cls,
                  "`newdata` breaks the dependence for which the fit pinned xa at 0", fixed = TRUE)
   expect_warning(logsum(f, newdata = alone), class = cls)
-  # the warning says how far: by a step of 1e-6, a finite difference breaks it
-  # by 1e-6 over the largest |x + age|; stored with six digits, the estimation
-  # data break it by more, so that no cutoff above rounding tells them apart
+  # the warning says how far, row by row against its situation's largest
+  # values: by a step of 1e-6 for alternative 2, a finite difference breaks
+  # it by 1e-6 over twice the largest |x| + |x + age| of the situation;
+  # stored with six digits, the estimation data break it by more, so that no
+  # cutoff above rounding tells them apart
   brk <- function(newdata) {
     msg <- grep("breaks the dependence", capture_warnings(predict(f, newdata = newdata)),
                 value = TRUE)
     expect_length(msg, 1L)
-    as.numeric(sub(".* by up to (\\S+) of the largest value .*", "\\1", msg))
+    expect_match(msg, "of the values that it combines in a choice situation", fixed = TRUE)
+    as.numeric(sub(".* by up to (\\S+) of the values .*", "\\1", msg))
   }
+  both <- function(h) 2 * tapply(abs(d$x + h * (d$alt == 2L)) + abs(d$xa), d$id, max)
   # (to two digits)
-  expect_equal(brk(alone), 1 / max(abs(d$xa)), tolerance = 0.06)
+  expect_equal(brk(alone), max(1 / both(1)), tolerance = 0.06)
   step <- brk(transform(d, x = x + 1e-6 * (alt == 2L)))
-  expect_equal(step, 1e-6 / max(abs(d$xa)), tolerance = 0.06)
+  expect_equal(step, max(1e-6 / both(1e-6)), tolerance = 0.06)
   expect_gt(brk(transform(d, x = signif(x, 6), xa = signif(xa, 6))), step)
+  # one situation's values, however large, measure only its own break
+  huge <- transform(alone, x = x + 1e15 * (id == 1L), xa = xa + 1e15 * (id == 1L))
+  expect_equal(brk(huge), max(1 / both(1)[-1L]), tolerance = 0.06)
+  # nor do its values' rounding, whichever alternative comes first: x is
+  # 1e-17 beside 2, and xa = (x + 1) - 1 is 0 there
+  for (ord in list(1:3, c(2L, 1L, 3L))) {
+    nd <- data.frame(id = 1L, alt = 1:3, x = c(1e-17, 2, 0)[ord], w = 0)
+    expect_no_warning(predict(f, newdata = transform(nd, xa = (x + 1) - 1)))
+  }
   # what the warning says: an equal fit of the estimation data predicts otherwise
   g <- f
   g$coefficients[c("x", "xa")] <- coef(f)[c("x", "xa")] + 0.5 * f$identification$aliases$xa[c("x", "xa")]
@@ -1915,6 +3414,34 @@ test_that("predictions on data that break a pinned dependence warn", {
                  "pinned ASC_4 at 0")
 })
 
+test_that("the newdata checks read blocks and keep summaries alone", {
+  # 64 binary markets of their own: 63 aliases of constants. The pass's
+  # summaries are the same in blocks of a few situations as in one, and it
+  # keeps nothing as long as the data
+  set.seed(77L)
+  G <- 64L
+  N <- 8L * G
+  d <- data.frame(id = rep(seq_len(N), each = 2L))
+  d$alt <- 2L * ((d$id - 1L) %% G) + rep(1:2, N)
+  d$x <- stats::rnorm(nrow(d))
+  d$w <- stats::rnorm(nrow(d))
+  # each market's situations choose either alternative in turn
+  pick <- (seq_len(N) - 1L) %/% G %% 2L + 1L
+  d$choice <- as.integer(rep(1:2, N) == rep(pick, each = 2L))
+  p <- prepare_mxl_data(d, "id", "alt", "choice", "x", "w")
+  f <- suppressWarnings(id_fit(p, 5L, control = list(maxeval = 5L)),
+                        classes = "choicer_unidentified_specification")
+  expect_length(f$identification$aliases, G - 1L)
+  nd <- prepare_newdata(f, d)
+  wts <- seq_len(N) / N
+  one <- .alias_pass(f, nd, weights = wts, base = f$data, base_weights = rep(1, N))
+  few <- .alias_pass(f, nd, weights = wts, base = f$data, base_weights = rep(1, N), block = 6)
+  expect_equal(few, one, tolerance = 1e-12)
+  expect_length(one, G - 1L)
+  expect_lt(max(lengths(unlist(one, recursive = FALSE))), 5L)
+  expect_no_warning(predict(f, type = "shares", newdata = d))
+})
+
 test_that("a welfare change from data that move a pinned dependence's level warns", {
   # xa = x + age, xa pinned: along the alias every situation's utilities
   # move together, by the situation's age, which the choices do not see; a
@@ -1943,10 +3470,28 @@ test_that("a welfare change from data that move a pinned dependence's level warn
   expect_warning(logsum(f, newdata = d[d$id <= 100L, ]), class = cls,
                  "`newdata` has another number of choice situations than the estimation data",
                  fixed = TRUE)
+  # where the new data's levels are all 0, the estimation data's still give
+  # the change a level
+  flat <- transform(d[d$id <= 100L, ], xa = x)
+  expect_warning(logsum(f, newdata = flat), class = cls,
+                 "`newdata` has another number of choice situations than the estimation data",
+                 fixed = TRUE)
   h <- f
   h[["data"]] <- NULL
   expect_warning(logsum(h, newdata = d), class = cls, "the fit keeps no data (keep_data = FALSE)",
                  fixed = TRUE)
+  # the estimation data with weights of their own: each situation's level is
+  # the same, but their weighted mean is not, and nor is the mean consumer
+  # surplus's change, which an equal fit gives otherwise
+  age <- d$age[!duplicated(d$id)]
+  wts <- ifelse(age > stats::median(age), 10, 1)
+  expect_no_warning(consumer_surplus(f, "price", newdata = d, weights = rep(2, length(age))))
+  expect_warning(cs <- consumer_surplus(f, "price", newdata = d, weights = wts), class = cls,
+                 "so the change in the mean consumer surplus (mean_cs) from the estimation data depends on the pin",
+                 fixed = TRUE)
+  change <- function(fit) consumer_surplus(fit, "price", newdata = d, weights = wts)$mean_cs -
+    consumer_surplus(fit, "price")$mean_cs
+  expect_gt(abs(suppressWarnings(change(f)) - change(g)), 0.01)
 })
 
 test_that("conditional tastes warn where a random coefficient's mean rests on a pin", {

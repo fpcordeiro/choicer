@@ -342,9 +342,12 @@ validate_newdata_list <- function(object, newdata, weights = NULL) {
 #' @param object A fitted `choicer_fit` object.
 #' @param newdata A data.frame (long format) or list (`X`, `alt_idx`, `M`, ...).
 #' @param weights Optional numeric vector of prediction weights.
+#' @param aliases Whether to warn where the data break the dependences that
+#'   the fit pinned (`.warn_newdata_aliases()`); the welfare functions warn
+#'   from their own pass over the data (`.warn_welfare_levels()`).
 #' @returns List with `X`, `W`, `alt_idx`, `M`, `N`, `weights`.
 #' @noRd
-resolve_predict_newdata <- function(object, newdata, weights = NULL) {
+resolve_predict_newdata <- function(object, newdata, weights = NULL, aliases = TRUE) {
   d <- if (is.data.frame(newdata)) {
     prepare_newdata(object, newdata, weights = weights)
   } else if (is.list(newdata)) {
@@ -353,6 +356,6 @@ resolve_predict_newdata <- function(object, newdata, weights = NULL) {
     stop("'newdata' must be a data.frame in long format or a list with ",
          "X, alt_idx, and M.")
   }
-  .warn_newdata_aliases(object, d)
+  if (aliases) .warn_newdata_aliases(object, d)
   d
 }

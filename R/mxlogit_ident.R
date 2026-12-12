@@ -249,9 +249,15 @@
 #'
 #' A scaled value is known to about 2^-53 of itself, so a column's
 #' differences are known to `.ident_tau()` times the norm `lev` of the values
-#' they come from (each row's and its situation's first row's). A column whose
-#' differences are within that takes one value within situations but for
-#' rounding (`quiet`): its R column is zero.
+#' they come from (each row's and its situation's first row's): that is the
+#' rounding that a combination of columns is allowed (`.ident_null()`). A
+#' column alone takes one value within situations (`quiet`) only where its
+#' differences are all exactly zero, as the preparation reads it: one that
+#' varies, however little next to its values, keeps that variation, and where
+#' it varies by less than 2^-32 of its values (`lam` above 2^32), the
+#' utilities that the kernels compute from its values carry rounding of more
+#' than about 1e-6 of their differences, which the check reports
+#' (`.mxl_identification()`'s `ill`).
 #'
 #' @param X,W The design matrices (`W` may have no columns, or a row per
 #'   alternative instead of `X`'s rows, as the kernels take it).
@@ -267,7 +273,8 @@
 #'   column's power of two), `cn` (its norm after scaling and differencing, 1
 #'   where it is zero or quiet), `lam` (`lev / cn`, 1 where the column is zero
 #'   or quiet: the unit-norm column's own rounding is `.ident_tau()` times
-#'   it), `allzero` (`TRUE` for a column of zeros), `quiet`, `div` (what a
+#'   it), `allzero` (`TRUE` for a column of zeros), `quiet` (one value within
+#'   every situation, exactly), `div` (what a
 #'   walk divides a scaled column by: `cn`, `Inf` where quiet), `lscale` (the
 #'   logarithm of `s1 * cn`, which can overflow: a natural coefficient times
 #'   `s1 * cn` is the unit-norm column's), `cols` (the blocks' positions:
@@ -327,7 +334,7 @@
   allzero <- s == 0
   s[allzero] <- 1
   cn <- sqrt(colSums(R^2))
-  quiet <- !allzero & !(cn > .ident_tau() * sqrt(lev2))
+  quiet <- !allzero & !(cn > 0)
   R[, quiet] <- 0
   cn[!(cn > 0) | quiet] <- 1
   list(R = R / rep(cn, each = nrow(R)), s1 = s, cn = cn,
@@ -382,8 +389,519 @@
   if (!nrow(A)) A <- matrix(0, 1L, p)
   sv <- svd(A, nu = 0L, nv = p)
   d <- c(sv$d, numeric(p - length(sv$d)))
-  U <- sv$v[, d <= tau, drop = FALSE] / lam
-  if (ncol(U)) qr.Q(qr(U)) else U
+  .orth(sv$v[, d <= tau, drop = FALSE] / lam)
+}
+
+#' An orthonormal basis of a matrix's columns
+#'
+#' Householder's QR without LINPACK's rank cut: its default moves a column
+#' whose norm after the others falls below 1e-7 of its own to the end, and
+#' `qr.Q()` then applies only the reflections before it, so the last basis
+#' vectors leave the columns' span. Columns of very different norms, as a
+#' direction's on its columns' scales, trigger it with full rank. With
+#' `tol = 0` no column moves; where the default keeps every column, the
+#' result is the same, in the same order.
+#' @param X A matrix of full column rank.
+#' @returns An orthonormal basis of its columns, in columns, in their order.
+#' @noRd
+.orth <- function(X) if (ncol(X)) qr.Q(qr(X, tol = 0)) else X
+
+#' Each situation's largest magnitudes
+#'
+#' A value's rounding is relative to the values that it was computed from,
+#' which can be far larger than itself: `w - ((w + 1) - 1)` is 1e-17, not 0,
+#' beside the 2 of another alternative in the same situation. So the
+#' rounding that a row can carry is read off its situation's largest values,
+#' column by column, the same whichever alternative comes first.
+#' @param G Magnitudes of whole situations' rows, in order, a column each.
+#' @param M The situations' numbers of rows (with an outside option, an
+#'   `input_data` built by hand can have situations without rows: theirs are
+#'   0).
+#' @returns A matrix with a row per situation: its columns' largest
+#'   magnitudes.
+#' @noRd
+.situation_max <- function(G, M) {
+  m <- matrix(0, length(M), ncol(G))
+  has <- M > 0L
+  if (!any(has)) return(m)
+  first <- cumsum(M) - M + 1
+  m[has, ] <- G[first[has], , drop = FALSE]
+  # the situations with more than j rows, longest first: each pass reads
+  # only those, so the passes read each row once
+  o <- order(M, decreasing = TRUE)
+  over <- rev(cumsum(rev(tabulate(M))))
+  for (j in seq_len(max(M) - 1L)) {
+    s <- o[seq_len(over[j + 1L])]
+    m[s, ] <- pmax(m[s, , drop = FALSE], G[first[s] + j, , drop = FALSE])
+  }
+  m
+}
+
+#' A second pass over the rows: the factors that decide what is exact
+#'
+#' The rows' R factor (`R`), rotated onto the pooled factor's right singular
+#' vectors and back, as the first pass's candidates need
+#' (`.mxl_location_space()`); and that of the rows each divided by the sum of
+#' its magnitudes (its situation's largest values, `.mxl_row_walker()`), with
+#' the norms of these magnitudes so divided: the directions that
+#' `.ident_null()` finds on the pair are those whose residual is within the
+#' rounding of each row's situation's values, in the mean of the rows'
+#' squares, which no situation's magnitudes can set for another. A column's
+#' weight is capped at half its own variation so divided (before the
+#' constants' levels), over `tau`: a column alone is exact only where it
+#' takes one value within every situation (its factor's column is then zero,
+#' and its weight 1), as the preparation reads it, and a combination only
+#' where it leaves less than half of what its columns vary.
+#'
+#' In this first pass a row's divisor has every column's magnitudes, so a
+#' column that a direction does not involve can shrink the rows where the
+#' direction breaks. The directions found are read again (`.ident_parts()`)
+#' on the columns that they involve alone, each set of them that shares no
+#' column and moves no free constant with the others on its own: what
+#' decides that a direction is exact are the magnitudes of its own columns
+#' and of those it shares columns or constants with.
+#' @param walk `.mxl_row_walker()`'s function.
+#' @param R The pooled factor, on unit-norm columns.
+#' @param rest A function of a block's rows and their two alternatives: what
+#'   the levels leave of them.
+#' @param qa,q NULL, or the levels' magnitudes and the levels themselves
+#'   (`.mxl_levels()`'s `qa` and `q`).
+#' @param tau The tolerance (`.ident_tau()`).
+#' @returns List: `R` (the first pass's), `parts` (`.ident_parts()`'s list)
+#'   and `exact` (an orthonormal basis of the exact directions, in columns).
+#' @noRd
+.ident_refine <- function(walk, R, rest, qa, tau, q = NULL) {
+  p <- ncol(R)
+  first <- .ident_pass(walk, R, rest, qa, tau, list(seq_len(p)), TRUE)[[1L]]
+  parts <- .ident_parts(walk, R, rest, qa, tau, .ident_null(first$Rw, first$lam, tau), first, q)
+  X <- do.call(cbind, c(list(matrix(0, p, 0L)), lapply(parts, `[[`, "exact")))
+  list(R = first$R, parts = parts, exact = .orth(X))
+}
+
+#' One pass of `.ident_refine()` over the rows, for sets of columns
+#'
+#' For each set, each row divided by the sum of the magnitudes of the set's
+#' values alone, and its factor on the set's columns alone: a column left
+#' out would take any weight where these columns are small, and its rounding
+#' would reach theirs through the factor. The sets share the walk.
+#' @param walk,R,rest,qa,tau As for `.ident_refine()`.
+#' @param sets A list of sets of columns.
+#' @param plain Whether to form the rows' unweighted factor too (`R`).
+#' @param divs NULL, or a list over the sets: the columns among the set's
+#'   whose magnitudes divide its rows (by default all of them), for a set
+#'   read with another column's values but not its magnitudes
+#'   (`.ident_regain()`).
+#' @returns A list over the sets: `cols`, `R` (with `plain`), `Rw` and `lam`
+#'   (over `cols`).
+#' @noRd
+.ident_pass <- function(walk, R, rest, qa, tau, sets, plain = FALSE, divs = NULL) {
+  if (!length(sets)) return(list())
+  st <- lapply(seq_along(sets), function(i) {
+    cols <- sets[[i]]
+    k <- length(cols)
+    Rc <- R[, cols, drop = FALSE]
+    list(cols = cols, div = if (!is.null(divs)) match(divs[[i]], cols),
+         V = if (nrow(Rc)) svd(Rc, nu = 0L, nv = k)$v else diag(k),
+         M = NULL, Mw = NULL, lw2 = numeric(k), v2 = numeric(k))
+  })
+  grow <- function(A, rows, V) {
+    f <- qr(rbind(A, rows %*% V), LAPACK = TRUE)
+    qr.R(f)[, order(f$pivot), drop = FALSE]
+  }
+  walk(function(Z, a, b, G) {
+    if (!nrow(Z)) return(FALSE)
+    Y <- rest(Z, a, b)
+    H <- if (is.null(qa)) G else G + qa[a, , drop = FALSE] + qa[b, , drop = FALSE]
+    for (i in seq_along(st)) {
+      x <- st[[i]]
+      Hc <- H[, x$cols, drop = FALSE]
+      om <- rowSums(if (is.null(x$div)) Hc else Hc[, x$div, drop = FALSE])
+      om[om > 0] <- 1 / om[om > 0]
+      Yc <- Y[, x$cols, drop = FALSE]
+      if (plain) x$M <- grow(x$M, Yc, x$V)
+      x$Mw <- grow(x$Mw, Yc * om, x$V)
+      x$lw2 <- x$lw2 + colSums((Hc * om)^2)
+      x$v2 <- x$v2 + colSums((Z[, x$cols, drop = FALSE] * om)^2)
+      st[[i]] <<- x
+    }
+    FALSE
+  }, mags = TRUE)
+  lapply(st, function(x) {
+    k <- length(x$cols)
+    back <- function(A) if (is.null(A)) matrix(0, 0L, k) else A %*% t(x$V)
+    v <- sqrt(x$v2)
+    list(cols = x$cols, R = if (plain) back(x$M), Rw = back(x$Mw),
+         lam = ifelse(v > 0, pmin(sqrt(x$lw2), v / (2 * tau)), 1))
+  })
+}
+
+#' The exact directions, read on their own columns
+#'
+#' The directions that a pass found exact (`X`), split into sets that share
+#' no column and move no free constant in common (`.ident_components()`);
+#' each set is read again on its columns alone (`.ident_check()`), keeping
+#' the directions exact there that are within 30 degrees of the set's
+#' (`.ident_near_span()`), until a set's directions involve all of the
+#' pass's columns. The set's exact directions are found afresh, not among
+#' the set's own: those carry the first pass's rounding in every coordinate,
+#' which the set's pass can read as a break (an all-zero column's direction,
+#' with 4e-15 of another column, is not exact where that column's values are
+#' the divisor).
+#'
+#' A set whose directions involve all of its columns is read whole, but a
+#' direction that leaves some of them out is exact only on its own: with
+#' `D = C + A + age` exactly and `B = A` but in situations where `C` and `D`
+#' are 1e15, `B - A` is exact beside `D - C - A` but not on `A` and `B`
+#' alone. So where a set has more than one direction, each subspace that
+#' leaves out one of its columns is read on the columns that it involves
+#' (`.ident_check()`, all in one walk). Where one does not hold, the set
+#' keeps the most exact of those that do (the smallest largest generalized
+#' singular value on their own passes), read in turn the same way; if none
+#' does, the largest of what they keep. A subspace that leaves out two
+#' columns is read only on such a path.
+#'
+#' The sets of one depth share their walks.
+#' @param walk,R,rest,qa,tau,q As for `.ident_refine()`.
+#' @param X The exact directions, an orthonormal basis over every column.
+#' @param rf The pass that found them.
+#' @returns A list over the sets: `cols`, `Rw` and `lam` (their pass's) and
+#'   `exact` (an orthonormal basis of their exact directions, over every
+#'   column), in the order of a depth-first reading.
+#' @noRd
+.ident_parts <- function(walk, R, rest, qa, tau, X, rf, q = NULL) {
+  if (!ncol(X)) return(list())
+  p <- nrow(X)
+  comps <- function(Xc, r) {
+    .ident_components(Xc, r$Rw, r$lam, tau, q[, r$cols, drop = FALSE],
+                      qa[, r$cols, drop = FALSE])
+  }
+  embed <- function(B, cols) {
+    E <- matrix(0, p, ncol(B))
+    E[cols, ] <- B
+    E
+  }
+  # a set that took columns back is not split again: its pass reads their
+  # coefficients as rounding, which would leave them out again
+  item <- function(r, B, path, pool, fixed = FALSE) {
+    list(X = embed(B, r$cols), rf = r, path = path, pool = pool, fixed = fixed)
+  }
+  back <- function(t) length(res[[t]]$pass$cols) > length(tests[[t]]$cols)
+  items <- list(item(rf, X[rf$cols, , drop = FALSE], integer(), rf$cols))
+  out <- list()
+  while (length(items)) {
+    tests <- list()
+    whom <- list()
+    for (a in seq_along(items)) {
+      it <- items[[a]]
+      if (!ncol(it$X)) next
+      cm <- comps(it$X[it$rf$cols, , drop = FALSE], it$rf)
+      if (it$fixed || length(cm) == 1L && length(cm[[1L]]$cols) == length(it$rf$cols)) {
+        if (ncol(it$X) < 2L) {
+          out <- c(out, list(list(cols = it$rf$cols, Rw = it$rf$Rw, lam = it$rf$lam,
+                                  exact = it$X, path = it$path)))
+          next
+        }
+        # each subspace that leaves out one column, on the columns it involves
+        E <- it$X[it$rf$cols, , drop = FALSE]
+        seen <- character()
+        for (c in seq_len(nrow(E))) {
+          N <- qr.Q(qr(t(E[c, , drop = FALSE]), tol = 0), complete = TRUE)[, -1L, drop = FALSE]
+          sets <- comps(E %*% N, it$rf)
+          cols <- lapply(sets, function(s) it$rf$cols[s$cols])
+          key <- paste(vapply(cols, paste, "", collapse = ","), collapse = "|")
+          if (key %in% seen) next
+          seen <- c(seen, key)
+          for (j in seq_along(sets)) {
+            tests <- c(tests, list(list(cols = cols[[j]], basis = sets[[j]]$basis,
+                                        pool = setdiff(it$pool, unlist(cols)))))
+            whom <- c(whom, list(c(a, length(seen), j)))
+          }
+        }
+      } else {
+        cols <- lapply(cm, function(s) it$rf$cols[s$cols])
+        for (j in seq_along(cm)) {
+          tests <- c(tests, list(list(cols = cols[[j]], basis = cm[[j]]$basis,
+                                      pool = setdiff(it$pool, unlist(cols)))))
+          whom <- c(whom, list(c(a, 0L, j)))
+        }
+      }
+    }
+    if (!length(tests)) break
+    res <- .ident_check(walk, R, rest, qa, tau, tests, q)
+    who <- do.call(rbind, whom)
+    nxt <- list()
+    for (a in unique(who[, 1L])) {
+      it <- items[[a]]
+      mine <- which(who[, 1L] == a)
+      if (all(who[mine, 2L] == 0L)) {
+        # a split: each set on its own pass, with what it kept
+        for (t in mine) {
+          others <- unlist(lapply(tests[setdiff(mine, t)], `[[`, "cols"))
+          nxt <- c(nxt, list(item(res[[t]]$pass, res[[t]]$found, c(it$path, who[t, 3L]),
+                                  setdiff(it$pool, others), back(t))))
+        }
+        next
+      }
+      # a set read whole: does every subspace that leaves out a column hold?
+      sub <- split(mine, who[mine, 2L])
+      ok <- vapply(sub, function(ts) all(vapply(ts, function(t) {
+        ncol(res[[t]]$found) == ncol(tests[[t]]$basis)
+      }, NA)), NA)
+      if (all(ok)) {
+        out <- c(out, list(list(cols = it$rf$cols, Rw = it$rf$Rw, lam = it$rf$lam,
+                                exact = it$X, path = it$path)))
+        next
+      }
+      kept <- vapply(sub, function(ts) sum(vapply(ts, function(t) ncol(res[[t]]$found), 1L)), 1L)
+      worst <- vapply(sub, function(ts) max(vapply(ts, function(t) .ident_gsv(res[[t]]), 1)), 1)
+      pick <- if (any(ok)) which(ok)[which.min(worst[ok])] else {
+        top <- which(kept == max(kept))
+        top[which.min(worst[top])]
+      }
+      ts <- sub[[pick]]
+      for (t in ts) {
+        nxt <- c(nxt, list(item(res[[t]]$pass, res[[t]]$found, c(it$path, who[t, 3L]),
+                                it$pool, back(t))))
+      }
+    }
+    items <- nxt
+  }
+  if (!length(out)) return(list())
+  # in the order of a depth-first reading: by path
+  len <- max(lengths(lapply(out, `[[`, "path")), 1L)
+  keys <- vapply(out, function(x) {
+    paste(formatC(c(x$path, rep(0L, len - length(x$path))), width = 6L, flag = "0"), collapse = ".")
+  }, "")
+  lapply(out[order(keys)], function(x) x[c("cols", "Rw", "lam", "exact")])
+}
+
+#' Sets of directions read on their own columns
+#'
+#' Each set's pass (`.ident_pass()`, all in one walk) and its exact
+#' directions there within 30 degrees of the set's (`.ident_near_span()`).
+#' The pass that found them can have dropped a column that a direction
+#' needs: where another column's values are far larger in the rows in which
+#' that column varies, its share of the residual there is as small as
+#' rounding's. A set that loses directions is read again with each column
+#' of its pool (`.ident_regain()`), and takes back those whose directions
+#' come back and need them.
+#' @param walk,R,rest,qa,tau,q As for `.ident_refine()`.
+#' @param tests A list of sets: `cols` (columns), `basis` (an orthonormal
+#'   basis over `cols`) and `pool` (the columns that it may take back).
+#' @returns A list over the sets: `pass` (their pass's list) and `found` (an
+#'   orthonormal basis over `pass$cols`).
+#' @noRd
+.ident_check <- function(walk, R, rest, qa, tau, tests, q = NULL) {
+  key <- vapply(tests, function(t) paste(t$cols, collapse = ","), "")
+  u <- !duplicated(key)
+  rs <- .ident_pass(walk, R, rest, qa, tau, lapply(tests[u], `[[`, "cols"))[match(key, key[u])]
+  found <- lapply(seq_along(tests), function(t) {
+    .ident_near_span(.ident_null(rs[[t]]$Rw, rs[[t]]$lam, tau), tests[[t]]$basis)
+  })
+  lost <- which(vapply(seq_along(tests), function(t) ncol(found[[t]]) < ncol(tests[[t]]$basis), NA))
+  if (length(lost)) {
+    back <- .ident_regain(walk, R, rest, qa, tau, tests, found, lost, q)
+    for (t in lost) if (!is.null(back[[t]])) {
+      rs[[t]] <- back[[t]]$pass
+      found[[t]] <- back[[t]]$found
+    }
+  }
+  lapply(seq_along(tests), function(t) list(pass = rs[[t]], found = found[[t]]))
+}
+
+#' Columns that a set's directions need back
+#'
+#' Each set that lost directions on its own columns (`lost`), read with the
+#' values of one more column of its pool, and with those of the whole pool,
+#' but its rows still divided by its own columns' magnitudes alone
+#' (`.ident_pass()`'s `divs`, the trials in one walk): a column whose values
+#' bring the directions back takes part in them, at a coefficient that the
+#' pass which found them took for rounding (where that column's values dwarf
+#' the set's). A column whose magnitudes only shrank the rows where the
+#' directions break does not bring them back here. The set takes back the
+#' columns that do so alone, or else those that the directions found with
+#' the whole pool involve (`.ident_components()`), and is read again with
+#' them as its own.
+#' @param walk,R,rest,qa,tau,q As for `.ident_refine()`.
+#' @param tests,found The sets (`.ident_check()`'s) and the directions found
+#'   on their own columns.
+#' @param lost The sets that lost directions.
+#' @returns A list over the sets: NULL, or `pass` and `found` on the set's
+#'   columns with those taken back.
+#' @noRd
+.ident_regain <- function(walk, R, rest, qa, tau, tests, found, lost, q = NULL) {
+  out <- vector("list", length(tests))
+  pad <- function(B, k) rbind(B, matrix(0, k - nrow(B), ncol(B)))
+  tr <- list()
+  for (t in lost) {
+    pool <- setdiff(tests[[t]]$pool, tests[[t]]$cols)
+    for (c in pool) tr <- c(tr, list(list(t = t, add = c, all = length(pool) == 1L)))
+    if (length(pool) > 1L) tr <- c(tr, list(list(t = t, add = pool, all = TRUE)))
+  }
+  if (!length(tr)) return(out)
+  rt <- .ident_pass(walk, R, rest, qa, tau, lapply(tr, function(x) c(tests[[x$t]]$cols, x$add)),
+                    divs = lapply(tr, function(x) tests[[x$t]]$cols))
+  alone <- lapply(seq_along(tests), function(t) integer())
+  with_all <- alone
+  for (i in seq_along(tr)) {
+    t <- tr[[i]]$t
+    r <- rt[[i]]
+    Xt <- .ident_near_span(.ident_null(r$Rw, r$lam, tau), pad(tests[[t]]$basis, length(r$cols)))
+    if (ncol(Xt) <= ncol(found[[t]])) next
+    if (length(tr[[i]]$add) == 1L) alone[[t]] <- c(alone[[t]], tr[[i]]$add)
+    if (tr[[i]]$all) {
+      k0 <- length(tests[[t]]$cols)
+      ct <- .ident_components(Xt, r$Rw, r$lam, tau, q[, r$cols, drop = FALSE],
+                              qa[, r$cols, drop = FALSE])
+      used <- setdiff(unlist(lapply(ct, `[[`, "cols")), seq_len(k0))
+      with_all[[t]] <- r$cols[sort(used)]
+    }
+  }
+  take <- lapply(seq_along(tests), function(t) {
+    if (length(alone[[t]])) alone[[t]] else with_all[[t]]
+  })
+  go <- which(lengths(take) > 0L)
+  rm <- .ident_pass(walk, R, rest, qa, tau, lapply(go, function(t) c(tests[[t]]$cols, take[[t]])))
+  for (j in seq_along(go)) {
+    t <- go[j]
+    r <- rm[[j]]
+    out[[t]] <- list(pass = r, found = .ident_near_span(.ident_null(r$Rw, r$lam, tau),
+                                                        pad(tests[[t]]$basis, length(r$cols))))
+  }
+  out
+}
+
+#' How far from exact a set's directions are on its pass
+#'
+#' The directions are normalized by the triangle of `lam * F`'s QR, not by
+#' `chol()` of its cross-product, which squares its condition: rounding
+#' weights of many orders can leave the cross-product short of positive
+#' definite in the doubles where `lam * F` has full rank. The two triangles
+#' differ by the signs of their rows, which singular values ignore. A zero
+#' on the triangle's diagonal (a direction that the weights take to 0) gives
+#' Inf, as `backsolve()` stops there.
+#' @param x `.ident_check()`'s list for a set.
+#' @returns The largest generalized singular value of `x$found` on
+#'   `x$pass` (`.ident_null()`'s measure), or Inf without directions, where
+#'   the weighted directions are singular in the doubles, or where the
+#'   normalization is not finite.
+#' @noRd
+.ident_gsv <- function(x) {
+  F <- x$found
+  if (!ncol(F)) return(Inf)
+  r <- x$pass
+  if (!nrow(r$Rw)) return(0)
+  U <- qr.R(qr(r$lam * F, tol = 0))
+  if (any(diag(U) == 0)) return(Inf)
+  M <- r$Rw %*% F %*% backsolve(U, diag(ncol(F)))
+  if (!all(is.finite(M))) return(Inf)
+  max(svd(M, nu = 0L, nv = 0L)$d)
+}
+
+#' Sets of directions that share no column
+#'
+#' The directions' basis whose vectors are 1 at their own pivot and 0 at the
+#' others' (pivoted QR of the basis's rows). A coordinate's share of a
+#' vector's residual is at most its size times its column's norm in the
+#' pass's factor; the coordinates whose shares add up to at most a quarter
+#' of the rounding that the vector is allowed (`.ident_null()`), smallest
+#' first, are taken as the arithmetic's and set to 0: a direction found in
+#' floating point has every coordinate nonzero, but those that it does not
+#' involve have shares of rounding's size, while a coordinate that its
+#' exactness needs has a share of the allowance's. The vectors are grouped
+#' where they share a column, or move a free constant in common beyond the
+#' rounding of its levels: where that constant is pinned, the direction of
+#' a pin of either moves the other's columns (`.ident_settle()` reads it on
+#' its set).
+#' @param X An orthonormal basis, in columns, over the pass's columns.
+#' @param Rw,lam The pass's factor and rounding weights.
+#' @param tau The tolerance (`.ident_tau()`).
+#' @param q,qa NULL, or the constants' levels of the pass's columns and their
+#'   magnitudes (`.mxl_levels()`), a row per alternative.
+#' @returns A list over the sets: `cols` (the columns that they involve, as
+#'   rows of `X`) and `basis` (their vectors, an orthonormal basis over
+#'   `cols`).
+#' @noRd
+.ident_components <- function(X, Rw, lam, tau, q = NULL, qa = NULL) {
+  k <- ncol(X)
+  piv <- qr(t(X), LAPACK = TRUE)$pivot[seq_len(k)]
+  D <- X %*% solve(X[piv, , drop = FALSE])
+  D[piv, ] <- diag(k)
+  cv <- sqrt(colSums(Rw^2))
+  for (i in seq_len(k)) {
+    sh <- abs(D[, i]) * cv
+    sh[piv[i]] <- Inf
+    o <- order(sh)
+    D[o[cumsum(sh[o]) <= tau / 4 * sqrt(sum((lam * D[, i])^2))], i] <- 0
+  }
+  on <- D != 0
+  if (!is.null(q)) on <- rbind(on, abs(q %*% D) > tau * (qa %*% abs(D)))
+  grp <- seq_len(k)
+  repeat {
+    moved <- FALSE
+    for (i in seq_len(k)) for (j in seq_len(k)) {
+      if (grp[i] != grp[j] && any(on[, i] & on[, j])) {
+        grp[grp == max(grp[i], grp[j])] <- min(grp[i], grp[j])
+        moved <- TRUE
+      }
+    }
+    if (!moved) break
+  }
+  lapply(split(seq_len(k), grp), function(v) {
+    cols <- which(rowSums(on[seq_len(nrow(D)), v, drop = FALSE]) > 0)
+    list(cols = cols, basis = .orth(D[cols, v, drop = FALSE]))
+  })
+}
+
+#' The directions of a space within 30 degrees of another's
+#'
+#' @param E,B Orthonormal bases, in columns, over the same coordinates.
+#' @returns An orthonormal basis of E's directions that make at most 30
+#'   degrees with B's span (a cosine of at least sqrt(3)/2): the complement
+#'   of `.ident_beyond()`'s.
+#' @noRd
+.ident_near_span <- function(E, B) {
+  if (!ncol(E) || !ncol(B)) return(E[, 0L, drop = FALSE])
+  s <- svd(crossprod(B, E), nu = 0L, nv = ncol(E))
+  d <- c(s$d, numeric(ncol(E) - length(s$d)))
+  E %*% s$v[, d >= sqrt(3) / 2, drop = FALSE]
+}
+
+#' The exact directions among some columns
+#'
+#' Each set of exact directions' pass (`.ident_parts()`) on its columns
+#' among these: what is exact among them, read as the sets are.
+#' @param parts `.ident_parts()`'s list.
+#' @param on The columns.
+#' @param tau The tolerance (`.ident_tau()`).
+#' @returns An orthonormal basis, in columns, over `on`.
+#' @noRd
+.ident_exact_on <- function(parts, on, tau) {
+  E <- lapply(parts, function(pt) {
+    k <- which(pt$cols %in% on)
+    if (!length(k)) return(NULL)
+    N <- .ident_null(pt$Rw[, k, drop = FALSE], pt$lam[k], tau)
+    B <- matrix(0, length(on), ncol(N))
+    B[match(pt$cols[k], on), ] <- N
+    B
+  })
+  do.call(cbind, c(list(matrix(0, length(on), 0L)), E))
+}
+
+#' The candidates' directions beyond the exact ones
+#'
+#' @param N An orthonormal basis of the candidates, in columns.
+#' @param E One of the exact directions, which need not lie among them (a
+#'   combination whose values dwarf its variation is exact without being a
+#'   candidate).
+#' @returns An orthonormal basis of the candidates' directions that make more
+#'   than 30 degrees with the exact ones (a sine above 1/2).
+#' @noRd
+.ident_beyond <- function(N, E) {
+  P <- N - E %*% crossprod(E, N)
+  if (!ncol(P)) return(P)
+  s <- svd(P, nu = ncol(P), nv = 0L)
+  s$u[, s$d > 0.5, drop = FALSE]
 }
 
 #' An orthonormal basis of a matrix's column or row space
@@ -418,7 +936,7 @@
   k <- sum(abs(diag(qr.R(q))) > tol)
   if (!k) return(B)
   Q <- qr.Q(q)[, seq_len(k), drop = FALSE]
-  if (ncol(B)) Q <- qr.Q(qr(Q - B %*% crossprod(B, Q)))
+  if (ncol(B)) Q <- .orth(Q - B %*% crossprod(B, Q))
   cbind(B, Q)
 }
 
@@ -431,7 +949,7 @@
   p <- nrow(B)
   r <- ncol(B)
   if (!r) return(diag(p))
-  qr.Q(qr(B), complete = TRUE)[, seq_len(p) > r, drop = FALSE]
+  qr.Q(qr(B, tol = 0), complete = TRUE)[, seq_len(p) > r, drop = FALSE]
 }
 
 #' Pivots of a subspace: one coordinate per dimension
@@ -496,15 +1014,21 @@
 #' @param outside Whether the model has an outside option.
 #' @param s1,cn `W`'s columns' powers of two and norms from the summary.
 #' @param f A function of a block's rows, of its units' numbers of rows
-#'   (units without any included) and, with `mags`, of the magnitudes that
-#'   the rows' entries are differences of (their rounding is
-#'   `.Machine$double.eps` times these), `TRUE` to stop.
+#'   (units without any included) and, with `mags`, of the rows' magnitudes,
+#'   whose `.Machine$double.eps` times is their entries' rounding: each row's
+#'   situation's largest values in each column (`.situation_max()`), twice
+#'   those for a difference of two of them, `TRUE` to stop.
 #' @param alt Where `W` has a row per alternative, the rows' alternatives.
 #' @param mags Whether `f` takes the magnitudes: they cost a block's rows
 #'   again, so a walk that does not read them does not form them.
+#' @param centered NULL, or which columns' magnitudes are their differences'
+#'   own, as of their values less each situation's first row's: the model,
+#'   without an outside option, cannot tell a column from that
+#'   (`.mxl_identification()`'s columns whose values dwarf their variation).
 #' @returns The number of units read.
 #' @noRd
-.walk_units <- function(W, M, Ti, outside, s1, cn, f, alt = NULL, mags = FALSE) {
+.walk_units <- function(W, M, Ti, outside, s1, cn, f, alt = NULL, mags = FALSE,
+                        centered = NULL) {
   n_units <- if (is.null(Ti)) length(M) else length(Ti)
   n <- if (is.null(alt)) nrow(W) else length(alt)
   most <- max(1, floor(2^18 / max(n * ncol(W), 1) * n_units))
@@ -524,15 +1048,19 @@
     r_end <- r_end + nr
     Z <- W[if (is.null(alt)) r else alt[r], , drop = FALSE] / rep(s1, each = nr)
     size <- diff(c(0, cumsum(Mc)[cumsum(Tc)]))
+    sit <- if (mags) rep.int(seq_along(Mc), Mc)
+    if (mags) lev <- .situation_max(abs(Z), Mc)[sit, , drop = FALSE]
     if (!outside) {
       first <- cumsum(Mc) - Mc + 1
       Zf <- Z[rep.int(first, Mc), , drop = FALSE]
-      if (mags) lev <- (abs(Z) + abs(Zf))[-first, , drop = FALSE]
-      Z <- (Z - Zf)[-first, , drop = FALSE]
+      Z <- Z - Zf
       Zf <- NULL
+      if (mags && any(centered)) {
+        lev[, centered] <- .situation_max(abs(Z[, centered, drop = FALSE]), Mc)[sit, , drop = FALSE]
+      }
+      if (mags) lev <- 2 * lev[-first, , drop = FALSE]
+      Z <- Z[-first, , drop = FALSE]
       size <- size - Tc
-    } else if (mags) {
-      lev <- abs(Z)
     }
     Z <- Z / rep(cn, each = nrow(Z))
     done <- if (mags) f(Z, size, lev / rep(cn, each = nrow(lev))) else f(Z, size)
@@ -551,39 +1079,79 @@
 #' where that norm is at most `tol` times its first, or, given the
 #' magnitudes that its rows are differences of (`lev`), where it is within
 #' what their rounding can leave (`.ident_tau()` times their norm): rounding
-#' leaves about 1e-16 of a row that depends on the others.
+#' leaves about 1e-16 of a row that depends on the others. That allowance is
+#' at most half the unit's first norm, so that a unit whose rows vary has a
+#' rank of at least one, however little they vary next to their values, as
+#' a column alone does (`.ident_refine()`).
+#'
+#' Given `lev`, each vector also carries the most that rounding can turn it
+#' by (`e`, to first order) toward the space that the unit's rows leave out.
+#' Its row's own error is its rounding, `.ident_tau()` times its magnitudes
+#' column by column, off the unit's vectors so far (a column's share is its
+#' distance from their span, so that the direction of a unit with one
+#' column varying is exact), with the arithmetic's own rounding. The vector's
+#' error adds what the earlier vectors' errors make of the row's
+#' coefficients on them: it is the 1-norm of the vector's column in the
+#' inverse of the triangle that the unit's rows make over their own errors,
+#' as in `.grow_forms()`, where the coefficients combine with their signs;
+#' summing the earlier errors times the coefficients' magnitudes instead
+#' would compound with each vector, past 1 on units of a few dozen rows.
 #' @param Z The units' rows, unit by unit.
 #' @param m The number of rows per unit.
 #' @param tol The relative tolerance of a unit's rank.
 #' @param lev NULL, or the magnitudes, as `.walk_units()` gives them.
 #' @returns List: `Q` (the vectors: per step, a row per unit, zero for those
-#'   that stopped) and `rank` (per unit).
+#'   that stopped), `rank` (per unit) and, given `lev`, `e` (the vectors'
+#'   errors, as `Q` stacks them, zero for those that stopped).
 #' @noRd
 .unit_bases <- function(Z, m, tol = 1e-7, lev = NULL) {
   n <- nrow(Z) / m
   u <- rep(seq_len(n), each = m)
   steps <- min(m, ncol(Z))
-  q <- list()
+  q <- e <- list()
   rank <- integer(n)
   if (!is.null(lev)) {
+    tau <- .ident_tau(max(ncol(Z), m))
     # each unit's m rows are consecutive: a column each
-    floor <- .ident_tau(max(ncol(Z), m)) * sqrt(colSums(matrix(rowSums(lev^2), m)))
+    floor <- tau * sqrt(colSums(matrix(rowSums(lev^2), m)))
+    took <- matrix(0, n, ncol(Z))
+    # each row's coefficients on the vectors so far, and per vector, its
+    # column of the triangle's inverse, a row per unit
+    cf <- matrix(0, nrow(Z), steps)
+    inv <- list()
   }
   for (s in seq_len(steps)) {
     ss <- matrix(rowSums(Z^2), m)
     at <- max.col(t(ss), ties.method = "first") + m * (seq_len(n) - 1)
     len <- sqrt(ss[at])
-    if (s == 1L) least <- if (is.null(lev)) tol * len else floor
+    if (s == 1L) {
+      least <- if (is.null(lev)) tol * len else pmin(floor, len / 2)
+      first <- len
+    }
     live <- len > least
     if (!any(live)) break
     q[[s]] <- Z[at, , drop = FALSE] * ifelse(live, 1 / len, 0)
+    if (!is.null(lev)) {
+      took <- took + q[[s]]^2
+      own <- tau * (rowSums(lev[at, , drop = FALSE] * sqrt(pmax(1 - took, 0))) + first)
+      # the inverse of the triangle so far, on the row's coefficients
+      v <- matrix(0, n, s - 1L)
+      for (j in seq_len(s - 1L)) {
+        v[, seq_len(j)] <- v[, seq_len(j)] + inv[[j]] * cf[at, j]
+      }
+      e[[s]] <- ifelse(live, (rowSums(abs(v)) + own) / len, 0)
+      inv[[s]] <- cbind(-v, own) * ifelse(live, 1 / len, 0)
+    }
     rank <- rank + live
     if (s < steps) {
       qu <- q[[s]][u, , drop = FALSE]
-      Z <- Z - rowSums(Z * qu) * qu
+      cs <- rowSums(Z * qu)
+      if (!is.null(lev)) cf[, s] <- cs
+      Z <- Z - cs * qu
     }
   }
-  list(Q = do.call(rbind, c(list(Z[0L, , drop = FALSE]), q)), rank = rank)
+  list(Q = do.call(rbind, c(list(Z[0L, , drop = FALSE]), q)), rank = rank,
+       e = if (!is.null(lev)) as.numeric(unlist(e)))
 }
 
 #' Add what units reveal of the spread to a basis
@@ -598,24 +1166,371 @@
 #' @param n The number of units.
 #' @param rows_of A function of two matrices, q_a and q_b by rows, returning
 #'   a row per pair over the parameters.
-#' @param target The rank at which to stop.
+#' @param target The rank at which to stop: the most that the units can
+#'   reveal. With the rounding's test, the forms are still read while one of
+#'   the basis's columns is weak (`.forms_state()`'s `best` below 1e-7), for
+#'   the most each shows of it, but add no column.
+#' @param e NULL, or the vectors' errors (`.unit_bases()`), for the
+#'   rounding's test (`.grow_forms()`), with `hn` (the largest that
+#'   `rows_of()` multiplies a vector's error by, over two) and `st` (its
+#'   state).
 #' @returns The basis with the new columns.
 #' @noRd
-.add_forms <- function(B, Q, n, rows_of, target = nrow(B)) {
+.add_forms <- function(B, Q, n, rows_of, target = nrow(B), e = NULL, hn = 1, st = NULL) {
   r <- nrow(Q) / n
   a <- sequence(seq_len(r))
   b <- rep(seq_len(r), seq_len(r))
   total <- n * length(a)
   per <- max(64, floor(2^18 / nrow(B)))
   for (s in if (total) seq(0, total - 1, by = per)) {
-    if (ncol(B) >= target) break
+    if (ncol(B) >= target && !.forms_weak(st)) break
     t <- s:min(total - 1, s + per - 1)
     u <- t %/% length(a) + 1
     p <- t %% length(a) + 1
-    B <- .grow_basis(B, rows_of(Q[(a[p] - 1) * n + u, , drop = FALSE],
-                                Q[(b[p] - 1) * n + u, , drop = FALSE]))
+    ia <- (a[p] - 1) * n + u
+    ib <- (b[p] - 1) * n + u
+    rows <- rows_of(Q[ia, , drop = FALSE], Q[ib, , drop = FALSE])
+    B <- if (is.null(e)) {
+      .grow_basis(B, rows)
+    } else {
+      .grow_forms(B, rows, 2 * hn * (e[ia] + e[ib] + e[ia] * e[ib]), st, target - ncol(B))
+    }
   }
   B
+}
+
+#' Whether a basis has a column that no form has shown by 1e-7 of itself
+#' @param st NULL, or `.forms_state()`'s state.
+#' @noRd
+.forms_weak <- function(st) !is.null(st) && any(st$best < 1e-7)
+
+#' The state of the rounding's test of forms
+#'
+#' @param B The basis to start from, whose columns count as exact.
+#' @returns An environment: `err` (each column's error, the most that
+#'   rounding can turn it by toward the space that the basis leaves out; NA
+#'   for the pooled bound's columns), `best` (the most of each column that a
+#'   row has shown, relative to the row's norm; for the pooled bound's
+#'   columns, at least that, `.forms_pool_grow()`; once that bound has put
+#'   columns in, kept up only below 1e-7, the one level it is read at), `R`
+#'   (the triangle of the rows that put the basis's last
+#'   `ncol(R)` columns in, over their own errors, `.grow_forms()`; the
+#'   columns before these are exact), `pool` (the pooled bound's sums,
+#'   `.forms_pool_start()`; NULL once a unit has shown the whole space,
+#'   `.mxl_spread_walk()`) and `tri_off` (whether that bound has put columns
+#'   in, after which the triangle puts none).
+#' @noRd
+.forms_state <- function(B) {
+  st <- new.env(parent = emptyenv())
+  st$err <- numeric(ncol(B))
+  st$best <- rep(1, ncol(B))
+  st$R <- matrix(0, 0L, 0L)
+  st$pool <- NULL
+  st$tri_off <- FALSE
+  .forms_pool_start(st, B)
+  st
+}
+
+#' Start the pooled bound on the forms' rank
+#'
+#' Weyl's inequality: the forms over their errors, `Y`, are off by `F`, a row
+#' per form of norm 1 at most, so the exact forms have at least as many
+#' independent ones as `Y` has singular values above the spectral norm of
+#' `F`, which the root of the sum of its rows' squared norms bounds. Unlike
+#' the triangle (`.grow_forms()`), whose columns' errors grow with its size
+#' (a square triangle of random rows has a smallest singular value of about
+#' one over its size) and must have squares that sum below 1, this counts
+#' every form: where the triangle stops, the forms, often several times as
+#' many as the columns, can still determine every one with room to spare.
+#' The sums run from the walk's first form, with the basis's columns to
+#' start from, which count as exact, at `cap` times themselves. The bound is
+#' tried only from the first row that the triangle holds back on its
+#' columns' errors alone (`at` is infinite until then): where it holds none
+#' back, the sums are never read. Any subset of the forms, and any weights,
+#' bound their rank, so the triangle's rows count here too, or the forms
+#' after its stop could not show more than its columns.
+#' A form counts at most `cap` times its unit direction (its error, as
+#' weighted, is then below 1): without that, the most precise forms' squares
+#' would make the rounding of the sums, which grows with their trace, hide
+#' what the others show; with it, that rounding is about a quarter of the
+#' forms' number at most. `G`'s lower triangle holds the sums, added in
+#' place (`.ident_add_outer()`): each copy of `G` takes `8 p^2` bytes.
+#' @param st The state (`.forms_state()`), updated.
+#' @param B The basis to start from, whose columns count as exact.
+#' @returns `st`, invisibly, with `pool`: an environment of `G` (the sum of
+#'   the forms' outer products, over their errors, on its lower triangle),
+#'   `m` (the forms summed), `noise` (the sum of their errors' squares, as
+#'   weighted, with the rounding of the weighting), `calls` and `rows` (the
+#'   sums' number and largest size), `cap`, `at` (the number of forms at
+#'   which to try the bound next) and `tried` (the number at which it was
+#'   tried last).
+#' @noRd
+.forms_pool_start <- function(st, B) {
+  p <- nrow(B)
+  pl <- new.env(parent = emptyenv())
+  pl$G <- matrix(0, p, p)
+  pl$m <- 0
+  pl$noise <- 0
+  pl$calls <- 0L
+  pl$rows <- 0L
+  # as `.forms_pool_grow()` allows for rounding, with `.add_forms()`'s sums
+  pl$cap <- 1 / (2 * sqrt((p^2 + max(64, 2^18 / p)) * .Machine$double.eps))
+  if (ncol(B)) {
+    # exact columns, at `cap`: no error but the weighting's rounding
+    .ident_add_outer(pl$G, B * pl$cap)
+    pl$noise <- ncol(B) * (.Machine$double.eps * pl$cap)^2
+    pl$m <- ncol(B)
+    pl$calls <- 1L
+    pl$rows <- ncol(B)
+  }
+  pl$at <- Inf
+  pl$tried <- 0
+  st$pool <- pl
+  invisible(st)
+}
+
+#' Add forms to the pooled bound's sums
+#'
+#' A form within its error of zero is left out: weighted, it adds at most 1
+#' to any of `G`'s eigenvalues and at least 1 to `noise`, so it cannot
+#' raise the count (the units' vectors whose pairs give exact zeros are such
+#' forms). `m` counts the forms summed.
+#' @param st The state (`.forms_state()`), with `pool`, updated.
+#' @param R The forms, a column each.
+#' @param nr Their norms.
+#' @param err Their errors, the arithmetic's included (`.grow_forms()`).
+#' @returns `st`, invisibly.
+#' @noRd
+.forms_pool_add <- function(st, R, nr, err) {
+  pl <- st$pool
+  on <- which(nr > err)
+  if (length(on)) {
+    den <- pmax(err[on], nr[on] / pl$cap)
+    .ident_add_outer(pl$G, R[, on, drop = FALSE] / rep(den, each = nrow(R)))
+    # the division's rounding moves a weighted form by less than eps * cap
+    pl$noise <- pl$noise + sum((err[on] / den + .Machine$double.eps * pl$cap)^2)
+    pl$m <- pl$m + length(on)
+    pl$calls <- pl$calls + 1L
+    pl$rows <- max(pl$rows, length(on))
+  }
+  invisible(st)
+}
+
+#' Add the directions that the pooled bound shows to a basis
+#'
+#' The forms over their errors have at least as many independent exact
+#' counterparts as `G` has eigenvalues above `noise`, once rounding is
+#' allowed for: of the sums, `G`'s entries by `rows + calls` times the
+#' machine epsilon times the sums of their terms' magnitudes, whose matrix
+#' `G`'s trace bounds in norm, and of the eigenvalues, a backward error of
+#' `p^2` times the epsilon times `G`'s norm. Where that count exceeds the
+#' basis's columns, the basis takes, orthogonal to them, the directions that
+#' the forms show most, `G`'s leading eigenvectors there, and the triangle
+#' puts no more columns in (its bounds would not cover these). For each new
+#' column, `best` is the root of its share of `G`'s trace, which the most
+#' that a form shows of it is at least (or that most over the current call's
+#' forms, if more).
+#' @param B The basis.
+#' @param st The state (`.forms_state()`), with `pool`, updated.
+#' @param target The most columns the basis can have.
+#' @param R,nr NULL, or the current call's forms, a column each, and their
+#'   norms.
+#' @returns The basis, with the new columns.
+#' @noRd
+.forms_pool_grow <- function(B, st, target, R = NULL, nr = NULL) {
+  pl <- st$pool
+  pl$at <- 4 * pl$m
+  pl$tried <- pl$m
+  p <- nrow(pl$G)
+  k <- ncol(B)
+  eps <- .Machine$double.eps
+  tr <- sum(diag(pl$G))
+  thr <- pl$noise * (1 + (pl$rows + pl$calls + 2) * eps) + (p^2 + pl$rows + pl$calls) * eps * tr
+  # `eigen()` reads the lower triangle, where the sums are
+  lam <- eigen(pl$G, symmetric = TRUE, only.values = TRUE)$values
+  r <- min(target, sum(lam > thr))
+  if (r <= k) return(B)
+  .ident_fill_upper(pl$G)
+  Z <- if (k) qr.Q(qr(B, LAPACK = TRUE), complete = TRUE)[, seq_len(p) > k, drop = FALSE] else diag(p)
+  ev <- eigen(crossprod(Z, pl$G %*% Z), symmetric = TRUE)
+  N <- Z %*% ev$vectors[, seq_len(r - k), drop = FALSE]
+  show <- sqrt(pmax(ev$values[seq_len(r - k)], 0) / tr)
+  if (!is.null(R)) {
+    now <- abs(crossprod(N, R)) / rep(pmax(nr, .Machine$double.xmin), each = r - k)
+    show <- pmax(show, apply(now, 1L, max))
+  }
+  st$best <- c(st$best, show)
+  st$err <- c(st$err, rep(NA_real_, r - k))
+  st$tri_off <- TRUE
+  cbind(B, N)
+}
+
+#' The pooled bound's last try, once the forms end
+#'
+#' Where the triangle has held a row back (`at` is finite) and forms have
+#' come in since the bound was last tried.
+#' @param B The basis.
+#' @param st The state (`.forms_state()`), updated.
+#' @param target The most columns the basis can have.
+#' @returns The basis, with any new columns.
+#' @noRd
+.forms_pool_end <- function(B, st, target) {
+  pl <- st$pool
+  if (!is.null(pl) && is.finite(pl$at) && ncol(B) < target && pl$m > pl$tried) {
+    B <- .forms_pool_grow(B, st, target)
+  }
+  B
+}
+
+#' Add rows to a basis, as far as rounding cannot account for them
+#'
+#' `.grow_basis()`, with a row's least norm off the basis set by its errors,
+#' not by 1e-7: its own error (`err`, with what it can owe to the
+#' arithmetic, `.ident_tau()` of its norm), and what the basis's columns'
+#' errors make of its coefficients on them.
+#'
+#' Each row that put a column in is off by at most its own error, so the
+#' rows, over their errors, are off by at most 1 each. The basis's columns
+#' are these rows times the inverse of their triangle (a column per row: its
+#' coefficients on the columns before its own, and its residual, over its
+#' error), so a combination `c` of the columns is within the 1-norm of that
+#' inverse times `c` of the space that the exact rows span. A column's error
+#' is the 1-norm of its column of the inverse: its residual's error over the
+#' residual, where that error is the row's own and the inverse on its
+#' coefficients. There the earlier columns' errors combine with the
+#' coefficients' signs; their sum, times the coefficients' magnitudes, would
+#' compound with each column, past 1 at a few hundred.
+#'
+#' The triangle is on the columns as kept: made orthogonal to the basis
+#' again, a new column turns its sign where its leading coordinate is zero
+#' (`.orth()`), and its row of the triangle turns with it. A column's error
+#' below 1 holds it to the row that put it in, not the columns together: so
+#' the columns' errors' squares must sum below 1, and a unit combination of
+#' them is then within the root of that sum of the exact rows' span, which
+#' has as many dimensions as the columns.
+#'
+#' The rows whose residuals exceed their own errors go in by a pivoted QR on
+#' their residuals over these bounds (with the columns' errors times the
+#' coefficients' magnitudes), the most significant first, while the errors'
+#' squares sum below 1: a column's error is 1 or more where its residual is
+#' within it, so a small residual gives a direction known only to that
+#' degree. Every row beyond its own error also goes into a bound that counts
+#' them all, from the walk's first (`.forms_pool_start()`,
+#' `.forms_pool_add()`). From the first row held back so, by the columns'
+#' errors alone, that bound is tried: at once where the rows number twice
+#' the most columns, else once they do, then as their number grows fourfold,
+#' and once the forms end (`.forms_pool_end()`, in `.mxl_spread_walk()` and
+#' `.mxl_pooled_rank()`); where it shows more directions, the basis takes
+#' them, and the triangle stops. For each column the most that a row shows
+#' of it, relative to the row's norm, is kept: where that stays below 1e-7,
+#' the units reveal the direction only weakly.
+#' @param B The basis, in columns.
+#' @param rows A matrix with a row per vector to add.
+#' @param err The rows' errors.
+#' @param st The state (`.forms_state()`), updated.
+#' @param room The most columns to add.
+#' @returns The basis with the new columns.
+#' @noRd
+.grow_forms <- function(B, rows, err, st, room = Inf) {
+  target <- ncol(B) + room
+  R <- t(rows)
+  nr <- sqrt(colSums(R^2))
+  err <- err + .ident_tau(nrow(R)) * nr
+  B <- .forms_triangle(B, R, nr, err, st, room)
+  if (!is.null(st$pool)) {
+    .forms_pool_add(st, R, nr, err)
+    if (ncol(B) < target && st$pool$m >= st$pool$at) B <- .forms_pool_grow(B, st, target, R, nr)
+  }
+  B
+}
+
+#' The triangle's part of `.grow_forms()`
+#' @param B,st,room As for `.grow_forms()`.
+#' @param R The rows, a column each.
+#' @param nr Their norms.
+#' @param err Their errors, the arithmetic's included.
+#' @returns The basis with the new columns.
+#' @noRd
+.forms_triangle <- function(B, R, nr, err, st, room) {
+  if (st$tri_off) {
+    # the pooled bound's columns have no error for the triangle to build on:
+    # the rows only show how much they reveal of the columns still weak
+    wk <- which(st$best < 1e-7)
+    if (length(wk)) {
+      show <- abs(crossprod(B[, wk, drop = FALSE], R)) /
+        rep(pmax(nr, .Machine$double.xmin), each = length(wk))
+      st$best[wk] <- pmax(st$best[wk], apply(show, 1L, max))
+    }
+    return(B)
+  }
+  C <- matrix(0, ncol(B), ncol(R))
+  for (pass in 1:2) if (ncol(B)) {
+    Cp <- crossprod(B, R)
+    R <- R - B %*% Cp
+    C <- C + Cp
+  }
+  w <- err
+  if (ncol(B)) {
+    show <- abs(C) / rep(pmax(nr, .Machine$double.xmin), each = nrow(C))
+    st$best <- pmax(st$best, apply(show, 1L, max))
+    w <- w + colSums(abs(C) * st$err)
+  }
+  keep <- sqrt(colSums(R^2)) > err & nr > 0
+  if (!any(keep) || room < 1) return(B)
+  R <- R[, keep, drop = FALSE]
+  err <- err[keep]
+  w <- w[keep]
+  nr <- nr[keep]
+  k1 <- ncol(st$R)
+  q <- qr(R / rep(w, each = nrow(R)), LAPACK = TRUE)
+  piv <- q$pivot[seq_len(min(c(dim(q$qr), room)))]
+  nt <- length(piv)
+  # the rows over their own errors: their coefficients on the new vectors,
+  # each up to its residual; one within its own error cannot go in
+  Rn <- qr.R(q)[seq_len(nt), seq_len(nt), drop = FALSE] * rep(w[piv] / err[piv], each = nt)
+  nt <- match(FALSE, abs(diag(Rn)) > 1, nomatch = nt + 1L) - 1L
+  if (!nt) return(B)
+  piv <- piv[seq_len(nt)]
+  Rn <- Rn[seq_len(nt), seq_len(nt), drop = FALSE]
+  # the new columns of the triangle's inverse: Rn's own inverse, under the
+  # old triangle's inverse on the rows' coefficients on the old columns
+  Ni <- backsolve(Rn, diag(nt))
+  d <- colSums(abs(Ni))
+  if (k1) {
+    top <- C[ncol(B) - k1 + seq_len(k1), keep, drop = FALSE][, piv, drop = FALSE] /
+      rep(err[piv], each = k1)
+    d <- d + colSums(abs(backsolve(st$R, top %*% Ni)))
+  }
+  # the columns' errors' squares, these with the triangle's before, sum
+  # below 1: then every unit combination of the columns is within 1 of the
+  # exact rows' span (one by one, each below 1, two rows 0.79 of their
+  # errors from one exact row would count twice)
+  k <- match(FALSE, !is.na(d) & sum(st$err^2) + cumsum(d^2) < 1, nomatch = nt + 1L) - 1L
+  # a row whose residual exceeds its own error, held back by the columns'
+  # errors alone: from here on the pooled bound is tried, on every form
+  # since the walk's first
+  if (k < nt && !is.null(st$pool) && is.infinite(st$pool$at)) {
+    st$pool$at <- max(st$pool$m, 2 * min(ncol(B) + room, nrow(B)))
+  }
+  if (!k) return(B)
+  Q <- qr.Q(q)[, seq_len(k), drop = FALSE]
+  new <- Rn[seq_len(k), seq_len(k), drop = FALSE]
+  if (ncol(B)) {
+    # made orthogonal to the basis again, a vector turns its sign where
+    # LAPACK's leading entry is zero or rounding, and so must its row of the
+    # triangle: later rows' coordinates are on the basis as kept
+    Q0 <- Q
+    Q <- .orth(Q0 - B %*% crossprod(B, Q0))
+    new <- new * ifelse(colSums(Q * Q0) < 0, -1, 1)
+  }
+  st$err <- c(st$err, d[seq_len(k)])
+  st$R <- if (k1) {
+    rbind(cbind(st$R, top[, seq_len(k), drop = FALSE]), cbind(matrix(0, k, k1), new))
+  } else {
+    new
+  }
+  st$best <- c(st$best, apply(abs(crossprod(Q, R)) / rep(nr, each = k), 1L, max))
+  cbind(B, Q)
 }
 
 #' The most that the units can reveal of the spread
@@ -624,21 +1539,34 @@
 #' pooled basis's own pairs. Where that space is the whole one, these are the
 #' covariance's every entry, and where these determine every parameter
 #' (`whole`), no rank needs computing.
+#' With `exact`, the forms count down to rounding (`.grow_forms()`), with
+#' the pooled bound's last try once they end (`.forms_pool_end()`): a rank
+#' too high only makes the walk read every unit, one too low would stop it
+#' before a unit that reveals a weak direction.
 #' @param Qw An orthonormal basis of `W`'s pooled within row space, in
 #'   columns.
-#' @param rows_of,B,whole As for `.mxl_spread_walk()`.
+#' @param rows_of,B,whole,exact,hn As for `.mxl_spread_walk()`.
 #' @returns A rank, the number of parameters at most.
 #' @noRd
-.mxl_pooled_rank <- function(Qw, rows_of, B, whole) {
+.mxl_pooled_rank <- function(Qw, rows_of, B, whole, exact = FALSE, hn = 1) {
   if (whole && ncol(Qw) == nrow(Qw)) return(nrow(B))
-  ncol(.add_forms(B, t(Qw), 1, rows_of))
+  st <- if (exact) .forms_state(B)
+  B <- .add_forms(B, t(Qw), 1, rows_of,
+                  e = if (exact) rep(.ident_tau(nrow(Qw)), ncol(Qw)), hn = hn, st = st)
+  ncol(if (exact) .forms_pool_end(B, st, nrow(B)) else B)
 }
 
 #' What the units reveal of the random coefficients' covariance
 #'
 #' The span of every unit's rows (`.add_forms()`): never more columns than
 #' the model has spread parameters, whatever the number of forms. The walk
-#' stops at `target` rows, the most any unit could add up to.
+#' stops at `target` rows, the most any unit could add up to, and with
+#' `exact` once no form has shown one of them by less than 1e-7 of itself
+#' alone, so that the units that reveal a direction strongly count wherever
+#' they are in the data. With `exact`, where the walk ends short of `target`
+#' after the triangle has held rows back (`.grow_forms()`), the pooled bound,
+#' whose sums run from the walk's first form, is tried once more
+#' (`.forms_pool_end()`).
 #'
 #' @param W,M,Ti,outside,s1,cn,alt As for `.walk_units()`.
 #' @param rows_of As for `.add_forms()`.
@@ -649,32 +1577,60 @@
 #'   unit whose rows span the whole space then reveals them all.
 #' @param exact Whether a unit's rank counts every direction beyond its
 #'   rounding (the fit's check), or those beyond 1e-7 of its rows (the
-#'   preparation's rule (b), as its levels QR).
+#'   preparation's rule (b), as its levels QR); with it, the units' forms
+#'   count as far as their rounding cannot account for them (`.grow_forms()`),
+#'   and a unit whose rows span the whole space reveals it all only where its
+#'   vectors' errors are within 1e-9.
 #' @param span With `exact`, an orthonormal basis of the pooled rows' space
 #'   but for rounding (`.mxl_w_within()`): the units are read within it, so
 #'   that no unit reveals a direction that the pooled rows leave to rounding.
-#' @returns List: `B` (an orthonormal basis of the rows, in columns) and
-#'   `read` (the units read).
+#' @param hn With `exact`, the largest that `rows_of()` multiplies a vector's
+#'   error by, over two: the spectral norm of the point's `H`.
+#' @param centered As for `.walk_units()`.
+#' @returns List: `B` (an orthonormal basis of the rows, in columns), `read`
+#'   (the units read) and, with `exact`, `best` (for each column, the most
+#'   that a row has shown of it, relative to the row's norm).
 #' @noRd
 .mxl_spread_walk <- function(W, M, Ti, outside, s1, cn, rows_of, B, target, whole,
-                             alt = NULL, exact = FALSE, span = NULL) {
-  if (ncol(B) >= target) return(list(B = B, read = 0L))
+                             alt = NULL, exact = FALSE, span = NULL, hn = 1,
+                             centered = NULL) {
+  # the target first (`.mxl_pooled_rank()`): its pooled sums, a square matrix
+  # in the parameters, are no longer referenced when the walk makes its own
+  # (R frees them at a collection of its choosing)
+  force(target)
+  if (ncol(B) >= target) return(list(B = B, read = 0L, best = if (exact) rep(1, ncol(B))))
+  st <- if (exact) .forms_state(B)
+  done <- function(read) list(B = B, read = read, best = if (exact) st$best)
   P <- if (exact && !is.null(span) && ncol(span) < nrow(span)) tcrossprod(span)
   read <- .walk_units(W, M, Ti, outside, s1, cn, function(Z, size, lev = NULL) {
     if (!is.null(P)) Z <- Z %*% P
     for (m in unique(size[size > 0])) {
       ub <- .unit_bases(.size_rows(Z, size, m), m,
                         lev = if (exact) .size_rows(lev, size, m))
-      B <<- if (whole && any(ub$rank == ncol(Z))) {
-        diag(nrow(B))
-      } else {
-        .add_forms(B, ub$Q, length(ub$rank), rows_of, target)
+      full <- ub$rank == ncol(Z)
+      if (exact && any(full)) {
+        full <- full & apply(matrix(ub$e, length(ub$rank)), 1L, max) * hn <= 1e-9
       }
-      if (ncol(B) >= target) return(TRUE)
+      if (whole && any(full)) {
+        B <<- diag(nrow(B))
+        if (exact) {
+          # the whole space, exactly: the walk ends here, with no use for
+          # the pooled bound
+          st$err <- numeric(nrow(B))
+          st$best <- rep(1, nrow(B))
+          st$R <- matrix(0, 0L, 0L)
+          st$pool <- NULL
+          st$tri_off <- FALSE
+        }
+      } else {
+        B <<- .add_forms(B, ub$Q, length(ub$rank), rows_of, target, ub$e, hn, st)
+      }
+      if (ncol(B) >= target && !.forms_weak(st)) return(TRUE)
     }
     FALSE
-  }, alt, mags = exact)
-  list(B = B, read = read)
+  }, alt, mags = exact, centered = centered)
+  if (exact) B <- .forms_pool_end(B, st, target)
+  done(read)
 }
 
 #' The rows of a block's units of one size
@@ -691,7 +1647,7 @@
 #'
 #' A unit's differences are D_n c_n + D_l c_l, with c_n the normal
 #' coefficients and c_l the log-normal ones it involves (whose columns vary
-#' within it by more than their rounding, `.unit_bases()`). Their law
+#' within it: a column alone keeps any variation, `.unit_bases()`). Their law
 #' depends on Sigma through its entries on c_l, the covariances D_n Sigma_nl,
 #' and the covariance of D_n c_n, which their two moments give. This is the
 #' first two, over all the units, as linear functions of Sigma's entries:
@@ -699,13 +1655,14 @@
 #' function reads a few entries, so the rows are never formed as a matrix
 #' over all K (K + 1) / 2 entries (K^4 / 4 doubles at most): the function
 #' returned picks the entries of the changes it is given.
-#' @param W,M,Ti,outside,s1,cn,alt As for `.walk_units()`.
+#' @param W,M,Ti,outside,s1,cn,alt,centered As for `.walk_units()`.
 #' @param logn Which coefficients are log-normal.
 #' @returns A function of a matrix of changes of Sigma, a row per entry in
 #'   `.mxl_sigma_moves()`'s order, that returns the rows' changes along them:
 #'   a row per function and a column per change.
 #' @noRd
-.mxl_lognormal_rows <- function(W, M, Ti, outside, s1, cn, logn, alt = NULL) {
+.mxl_lognormal_rows <- function(W, M, Ti, outside, s1, cn, logn, alt = NULL,
+                                centered = NULL) {
   K <- ncol(W)
   l <- which(logn)
   n <- which(!logn)
@@ -717,8 +1674,7 @@
       Lm <- .size_rows(lev, size, m)
       # each unit's m rows are consecutive: per unit, the sums down them
       per_unit <- function(A) matrix(colSums(matrix(A, m)), nrow(A) / m)
-      on <- per_unit(Zm[, l, drop = FALSE]^2) >
-        .ident_tau(max(K, m))^2 * per_unit(Lm[, l, drop = FALSE]^2)
+      on <- per_unit(Zm[, l, drop = FALSE]^2) > 0
       both <<- both | crossprod(on + 0) > 0
       if (!length(n)) next
       Q <- .unit_bases(Zm[, n, drop = FALSE], m, lev = Lm[, n, drop = FALSE])$Q
@@ -727,7 +1683,7 @@
       }
     }
     all(both) && all(vapply(spans, ncol, 1L) == length(n))
-  }, alt, mags = TRUE)
+  }, alt, mags = TRUE, centered = centered)
   # Sigma_ij (i >= j) is entry i (i - 1) / 2 + j
   at <- function(i, j) pmax(i, j) * (pmax(i, j) - 1) / 2 + pmin(i, j)
   pairs <- which(both & lower.tri(both, TRUE), arr.ind = TRUE)
@@ -928,8 +1884,11 @@
 #'
 #' A pinned entry of a normal coefficient is at its own effect on utility: its
 #' value times its column's root mean square over the rows (`lrms`), so that
-#' the sample's size does not enter. One that is negligible next to effects of
-#' order one counts as the zero that it amounts to. Above `cap`, all the
+#' the sample's size does not enter. One whose effect is below 1e-7 of
+#' effects of order one is the zero that it amounts to, and the point puts it
+#' at 0: the units' forms count down to rounding (`.grow_forms()`), so a pin
+#' at a tiny value would otherwise let them tell apart what it multiplies,
+#' through that tiny value alone. Above `cap`, all the
 #' normal coefficients' pins are divided by the same number, a change of the
 #' free entries' units alone, which the rank does not depend on; a divisor for
 #' each row would change it, since columns that vary alike within situations
@@ -977,6 +1936,7 @@
     over <- pmax(top + log(seq_len(K)) / 2, 0)
     over[!logn] <- max(top[!logn] - log(cap), 0)
     l[fixed] <- (ifelse(on_diag, 1, sign(at$pin)) * exp(size - over[k]))[fixed]
+    l[fixed & size < log(1e-7)] <- 0
   }
   L <- matrix(0, K, K)
   L[cbind(k, j)] <- l
@@ -1064,87 +2024,368 @@
 #' has. Every parameter that the direction moves must pass, however little it
 #' moves it (`.ident_settle()`).
 #'
-#' The pivots come in this order: a parameter with a finite end of its range
-#' that allows 0 (others must be able to absorb its pin, and an unbounded one
-#' always can), an unbounded one, then those that cannot be pinned at 0, whose
-#' bounds exclude it or that `concentrate_out_asc` solves; within each,
-#' `.mxl_pivot_priority()`'s. A pivot moves the directions by more than 1e-3
-#' of what the most moved parameter does, where one can: a smaller one
-#' normalizes them badly. Where one of those pins would restrict the fit,
-#' other sets of pivots are tried, in that order, for one whose pins all
-#' pass: among the directions that share a parameter, directly or through
-#' others, and among their first parameters where these have more than 5000
-#' sets; then sets whose pivots move by down to 1e-12 of the most, each
-#' pivot needed (`.ident_settle()`).
+#' The pivots come in this order: among the parameters that can be pinned at
+#' 0, the parameter of a column whose values dwarf its variation within
+#' situations (`ill`), then one with a finite end of its range (others must
+#' be able to absorb its pin, and an unbounded one always can), an unbounded
+#' one, then those that cannot be pinned at 0, whose bounds exclude it or
+#' that `concentrate_out_asc` solves; within each, `.mxl_pivot_priority()`'s.
+#' The utilities that the kernels compute from such a column's values carry
+#' rounding of `ill` times its effect (`lam` times the doubles' epsilon).
+#' Pinned at 0, a fixed coefficient takes the column out of them, and a
+#' random coefficient's mean takes out its own part: its spread's stays, as
+#' in the unchecked fit, and a log-normal mean leaves the column at a shift
+#' of 1, with the rounding, relative to its effect, that it had at exp(mu).
+#' Absorbing another pin's effect, such a column's coefficient moves by that
+#' effect times the ratio of the two columns' shares of the direction (on
+#' columns of unit variation), which can grow it by the ratio of the
+#' column's values to its variation, and so does that rounding: a pin is
+#' `swamped` where this passes 2^-20 of the effect and twice the rounding
+#' that the pivot's own column gave it (equal columns tie but for the
+#' direction's own rounding, and the order decides). In q = s + 1e-15 (w -
+#' x / 2), with s one value per situation, a pin of w's mean had q absorb it
+#' with a coefficient of order 1e15, whose rounding the fit could not undo:
+#' the maximum fell by 36 log-likelihood units. With x3 = x1 + x2 + 1e-5 z
+#' and q = s + 1e-15 z, a pin of x1 needs q's coefficient at 2.6e13, where
+#' the rounding is 3.4e-6 of the effect but which the fit does not reach
+#' from its start: it fell 0.35 units short. A pivot moves the directions by
+#' more than 1e-3 of what the most moved parameter does, where one can: a
+#' smaller one normalizes them badly. Where one of those pins would restrict
+#' the fit, or is swamped, other sets of pivots are tried, in that order, for
+#' one whose pins all pass: among the directions that share a parameter,
+#' directly or through others, and among their first parameters where these
+#' have more than 5000 sets; then sets whose pivots move by down to 1e-12 of
+#' the most, each pivot needed (`.ident_settle()`). Where none passes, the
+#' first set is returned, and the fit stops (`.mxl_ident_respond()`). Its
+#' message names the pins by hand that pass the same tests (at 0 where the
+#' bounds allow it, elsewhere at a value they allow, which leaves the column
+#' in the utilities, as a log-normal mean's pin leaves it at any value):
+#' along the direction the pin moves, where with it the check's own pins of
+#' the rest pass (among its first pivots and 64 other sets of them), and
+#' elsewhere in every direction that moves it; and the columns of the
+#' directions held whose rounding swamped a pin tried or would swamp one by
+#' hand; and it says whether a set would pass with the bounds dropped, and
+#' with those columns computed again, as the bounds are or with them
+#' dropped. Where none would, it offers pins by hand for after the
+#' computing, and names too every column whose rounding would then swamp
+#' one of them, in any direction: no column counts as computed again that
+#' the message does not name. A pivot that its own settled direction does
+#' not move is passed over: the rounding of a column's values can give a
+#' constant a row in the null space that the settled direction drops.
 #'
 #' @param sx `.mxl_location_space()`'s list.
 #' @param sp The specification.
-#' @returns List of directions, as `.mxl_alias()` returns them.
+#' @param ill By position in theta, the rounding of the utilities of each
+#'   parameter's column relative to its effect (`lam` times the doubles'
+#'   epsilon) where the column varies within situations by less than 2^-32
+#'   of its values, and 0 elsewhere.
+#' @returns List of directions, as `.mxl_alias()` returns them, with `swamped`
+#'   (positions in theta: the parameters whose columns' rounding would swamp
+#'   its pin), `ill` (those of its parameters whose columns' values dwarf
+#'   their variation) and, where no set passes, `rough` (the parameters whose
+#'   columns its paragraph says to compute again: those of its own that are,
+#'   and, for a direction held where pins by hand are offered for after the
+#'   computing, or that has no column of its own to compute again and no pin
+#'   by hand as the columns are, those whose columns' rounding would swamp one
+#'   of its `who`), `free` (whether a set would pass with the bounds dropped),
+#'   `who` (the parameters that can be pinned by hand: all but those that
+#'   `concentrate_out_asc` solves), `hand` (those of them whose pin by hand
+#'   passes: along the direction it moves, where with it the check's own pins
+#'   of the rest of the block pass (among its first pivots and 64 other sets
+#'   of them), and elsewhere in every direction of the block that moves it;
+#'   but those of the columns first named), `hand_sw` (`par`, those whose pin
+#'   by hand does not, and `by`, for each, the parameters whose columns'
+#'   rounding would swamp it, in those directions), `again` and `again_free`
+#'   (whether, with the block's columns to compute again computed again, a set
+#'   would pass, as the bounds are and with them dropped, on directions that
+#'   do not move a pin's pivot by less than the stored rounding of such a
+#'   column); these are empty or `FALSE` elsewhere.
 #' @noRd
-.mxl_location_pins <- function(sx, sp) {
+.mxl_location_pins <- function(sx, sp, ill = numeric()) {
   null <- sx$null
   d <- ncol(null)
   if (!d) return(list())
   cand <- sx$cand
-  lo <- sp$lower[cand]
-  up <- sp$upper[cand]
-  low_end <- is.finite(lo) | cand %in% sp$idx$mu[sp$rc_dist == 1L]
-  up_end <- is.finite(up)
-  can0 <- lo <= 0 & up >= 0 & !cand %in% sp$solved
-  pri <- order(!can0, !(low_end | up_end), match(cand, sp$priority))
-  stuck <- function(v, on, piv) {
-    a <- setdiff(on, piv)
-    at_low <- lo[piv] == 0
-    at_up <- up[piv] == 0
-    rises <- !((at_low & v[a] > 0) | (at_up & v[a] < 0))
-    falls <- !((at_low & v[a] < 0) | (at_up & v[a] > 0))
-    a[(up_end[a] & rises) | (low_end[a] & falls)]
+  n <- length(cand)
+  logn <- cand %in% sp$idx$mu[sp$rc_dist == 1L]
+  rr <- if (length(ill)) ill[cand] else numeric(n)
+  rr[is.na(rr)] <- 0
+  # pinned at 0, a log-normal mean leaves its column in at a shift of 1
+  gone <- !logn
+  # the pivots' order and the pins' tests under the bounds lo and up, with r
+  # the rounding of the parameters' columns
+  rules <- function(lo, up, r = rr) {
+    low_end <- is.finite(lo) | logn
+    up_end <- is.finite(up)
+    can0 <- lo <= 0 & up >= 0 & !cand %in% sp$solved
+    # columns taken as computed again: rounding `r` below the stored `rr`
+    redo <- r < rr
+    # the parameters of such columns whose share of the pin would carry more
+    # rounding than 2^-20 of it, and than twice what the pivot's own column
+    # gave it (equal columns tie but for the direction's own rounding); and
+    # a log-normal pivot whose own column keeps more than 2^-20 at the pin.
+    # The stored columns give the directions only up to their rounding, so
+    # where a column is taken as computed again, a pin whose direction moves
+    # its pivot by less than that column's stored rounding of its share
+    # (its own column's included) may hold on a direction that the stored
+    # columns owe to rounding, and is not counted on either. A direction
+    # that does not move its pivot (first()'s last resort) gets NA here, so
+    # that it is held
+    swamped <- function(v, on, piv) {
+      a <- setdiff(on, piv)
+      c(if ((!gone[piv] && r[piv] > 2^-20) || (redo[piv] && rr[piv] > 1)) piv,
+        a[r[a] * abs(v[a] / v[piv]) > max(2^-20, 2 * r[piv]) |
+            (redo[a] & rr[a] * abs(v[a] / v[piv]) > 1)])
+    }
+    stuck <- function(v, on, piv) {
+      a <- setdiff(on, piv)
+      at_low <- lo[piv] == 0
+      at_up <- up[piv] == 0
+      rises <- !((at_low & v[a] > 0) | (at_up & v[a] < 0))
+      falls <- !((at_low & v[a] < 0) | (at_up & v[a] > 0))
+      a[(up_end[a] & rises) | (low_end[a] & falls)]
+    }
+    # the directions of a core basis with these pivots; one whose settled
+    # direction does not move its pivot is not `ok`. NULL where the doubles
+    # cannot solve for them (solve()'s own test): a core of directions
+    # normalized at their pivots can be conditioned far worse than its span
+    pins_at <- function(core, piv) {
+      M <- sx$full(core)[piv, , drop = FALSE]
+      if (length(piv) && !(rcond(M) >= .Machine$double.eps)) return(NULL)
+      D <- core %*% solve(M)
+      lapply(seq_along(piv), function(k) {
+        s <- .ident_settle(sx$ex, D[, k], piv[k], piv[-k])
+        list(piv = piv[k], v = s$v, on = s$on, ok = s$ok && isTRUE(s$v[piv[k]] != 0),
+             core = D[, k], fixed = !can0[piv[k]], stuck = stuck(s$v, s$on, piv[k]),
+             swamped = swamped(s$v, s$on, piv[k]))
+      })
+    }
+    list(can0 = can0, pins_at = pins_at,
+         pri = order(!can0, !(r > 0 & gone), !(low_end | up_end), match(cand, sp$priority)))
   }
-  # the directions of a core basis with these pivots
-  pins_at <- function(core, piv) {
-    D <- core %*% solve(sx$full(core)[piv, , drop = FALSE])
-    lapply(seq_along(piv), function(k) {
-      s <- .ident_settle(sx$ex, D[, k], piv[k], piv[-k])
-      list(piv = piv[k], v = s$v, on = s$on, ok = s$ok, core = D[, k],
-           fixed = !can0[piv[k]], stuck = stuck(s$v, s$on, piv[k]))
+  # the parameters of a direction that can be pinned by hand: all but those
+  # that concentrate_out_asc solves
+  pinnable <- function(x) {
+    v <- x$v
+    x$on[!cand[x$on] %in% sp$solved & is.finite(v[x$on]) & v[x$on] != 0]
+  }
+  # a pin by hand of `q` alone, as the check would take it: with q fixed,
+  # a set of the check's own pins (rules `R`) of the rest of the block's
+  # subspace `s`, and q's direction that keeps them. NULL where none passes
+  # (as where pins of several dependences combine), or none of the first
+  # pivots and 64 other sets of them (the search's sets that pass come
+  # early, the sets that fail are many where blocks are large)
+  one_pin <- function(s, q, R) {
+    k <- ncol(s$own)
+    rest <- integer()
+    if (k > 1L) {
+      turn <- svd(sx$full(s$core)[q, , drop = FALSE], nu = 0L, nv = k)$v[, -1L, drop = FALSE]
+      core <- s$core %*% turn
+      basis <- .orth(sx$full(core))
+      if (length(.null_pivots(basis, R$pri)) < k - 1L) return(NULL)
+      f <- first(R, basis, core)
+      if (is.null(f)) return(NULL)
+      t <- search(f, R, 64L)
+      if (!is.null(t$core)) return(NULL)
+      rest <- vapply(t$dirs, `[[`, 0L, "piv")
+    }
+    # as search() takes a set of pivots
+    piv <- c(q, rest)
+    len <- sqrt(rowSums(s$own^2))
+    if (!(min(svd(s$own[piv, , drop = FALSE], 0L, 0L)$d) > 1e-12 * max(len))) return(NULL)
+    x <- R$pins_at(s$core, piv)
+    if (!is.null(x) && x[[1L]]$ok) x[[1L]]
+  }
+  # pins by hand of parameters `p` of a block's subspace `s` (`who`, each
+  # direction's pinnable parameters): at 0 where the bounds allow it,
+  # elsewhere at a value they allow, which leaves the parameter's column in
+  # the utilities, as a log-normal mean's pin does at any value. Each is
+  # swamped as the check's own pins are: by the rounding of the columns
+  # that absorb it, and by its own column's where that stays (r, the
+  # columns' rounding). With rules `R`, a pin of `exact` (those that a
+  # direction held offers) that alone leaves the rest passing is tested
+  # along the direction it moves (`one_pin()`); others in every direction
+  # that moves them. For each pin, the parameters whose columns' rounding
+  # would swamp it
+  by_hand <- function(s, who, p, can0, r = rr, R = NULL, exact = integer()) {
+    dirs <- s$dirs
+    stays <- !can0 | logn
+    swamps <- function(v, on, q) {
+      a <- setdiff(on, q)
+      c(if (stays[q] && r[q] > 2^-20) q,
+        a[which(r[a] * abs(v[a] / v[q]) > max(2^-20, 2 * r[q]))])
+    }
+    lapply(p, function(q) {
+      x <- if (!is.null(R) && q %in% exact) one_pin(s, q, R)
+      as.integer(unique(if (!is.null(x)) swamps(x$v, x$on, q) else {
+        unlist(lapply(seq_along(dirs), function(k) {
+          if (q %in% who[[k]]) swamps(dirs[[k]]$v, dirs[[k]]$on, q)
+        }))
+      }))
     })
   }
-  pass <- function(dirs) !any(vapply(dirs, function(x) x$fixed || length(x$stuck) > 0L, NA))
-  # another set of pivots for some directions, or those they have
-  search <- function(dirs) {
-    if (pass(dirs)) return(dirs)
-    core <- vapply(dirs, `[[`, numeric(nrow(sx$core)), "core")
-    own <- qr.Q(qr(sx$full(core)))
+  # a pin that its bounds hold, or that such a column's rounding would swamp
+  held <- function(x) x$fixed || length(x$stuck) > 0L || length(x$swamped) > 0L
+  pass <- function(dirs) !any(vapply(dirs, held, NA))
+  # the first pivots of a subspace (`basis` over `cand`, `core` in core
+  # coordinates), past any that its settled direction does not move: the
+  # rounding of a column's values can give a constant a row in the basis.
+  # NULL where `pins_at()` cannot solve for the first; where it cannot for
+  # those past them, the set before, as where too few are left
+  first <- function(R, basis, core) {
+    pri <- R$pri
+    dirs <- R$pins_at(core, .null_pivots(basis, pri))
+    repeat {
+      if (is.null(dirs)) return(NULL)
+      out <- !vapply(dirs, function(x) isTRUE(x$v[x$piv] != 0), NA)
+      if (!any(out)) return(dirs)
+      pri <- setdiff(pri, vapply(dirs[out], `[[`, 0L, "piv"))
+      piv <- .null_pivots(basis, pri)
+      if (length(piv) < ncol(basis)) return(dirs)
+      nxt <- R$pins_at(core, piv)
+      if (is.null(nxt)) return(dirs)
+      dirs <- nxt
+    }
+  }
+  # another set of pivots for some directions, or those they have, with the
+  # parameters whose columns' rounding swamped a pin tried; at most `most`
+  # sets are tried (`one_pin()`'s budget)
+  search <- function(dirs, R, most = Inf) {
+    if (pass(dirs)) return(list(dirs = dirs))
+    rough <- unlist(lapply(dirs, `[[`, "swamped"))
+    # a matrix, a column per direction, also where the core has one row
+    core <- matrix(vapply(dirs, `[[`, numeric(nrow(sx$core)), "core"), nrow(sx$core))
+    own <- .orth(sx$full(core))
     k <- ncol(own)
     len <- sqrt(rowSums(own^2))
     top <- max(len)
     tried <- integer()
+    left <- most
     for (round in 1:2) {
       least <- c(1e-6, 1e-12)[round]
-      pool <- pri[can0[pri] & len[pri] > least * top]
+      pool <- R$pri[R$can0[R$pri] & len[R$pri] > least * top]
       m <- length(pool)
       while (choose(m, k) > 5000) m <- m - 1L
       for (s in if (m >= k) utils::combn(m, k, simplify = FALSE)) {
         sv <- min(svd(own[pool[s], , drop = FALSE], 0L, 0L)$d)
         if (sv <= c(1e-3, 1e-12)[round] * top) next
         if (round == 2L && sv > 1e-3 * top && all(pool[s] %in% tried)) next
-        other <- pins_at(core, pool[s])
-        if (pass(other) && all(vapply(other, `[[`, NA, "ok"))) return(other)
+        if (!left) break
+        left <- left - 1
+        other <- R$pins_at(core, pool[s])
+        if (is.null(other) || !all(vapply(other, `[[`, NA, "ok"))) next
+        if (pass(other)) return(list(dirs = other))
+        rough <- c(rough, unlist(lapply(other, `[[`, "swamped")))
       }
       tried <- pool[seq_len(m)]
+      if (!left) break
     }
-    dirs
+    list(dirs = dirs, rough = unique(rough), core = core, own = own, on = len > 1e-12 * top)
   }
-  dirs <- pins_at(sx$core, .null_pivots(null, pri))
+  R <- rules(sp$lower[cand], sp$upper[cand])
+  dirs <- first(R, null, sx$core)
+  # the null space's own pivots, on its own core: they keep within 1e-3 of
+  # the largest row at each step (`.null_pivots()`), and no design has yet
+  # given a system that the doubles cannot solve
+  stopifnot("the doubles cannot solve for the null space's own pivots" = !is.null(dirs))
   if (!pass(dirs)) {
     # directions that share no parameter are problems of their own
-    on <- vapply(dirs, function(x) seq_along(cand) %in% x$on, logical(length(cand)))
+    on <- vapply(dirs, function(x) seq_len(n) %in% x$on, logical(n))
     link <- crossprod(matrix(on, ncol = d)) > 0
     block <- seq_len(d)
     for (i in seq_len(d)) block <- apply(link, 2L, function(l) min(block[l]))
-    dirs <- unlist(lapply(split(dirs, block), search), recursive = FALSE, use.names = FALSE)
+    open <- rep(-Inf, n)
+    shut <- rep(Inf, n)
+    R0 <- NULL
+    # whether a set of pins of the block's subspace passes these rules
+    passes <- function(Q, s) {
+      f <- first(Q, s$own, s$core)
+      !is.null(f) && is.null(search(f, Q)$core)
+    }
+    dirs <- unlist(lapply(split(dirs, block), function(b) {
+      s <- search(b, R)
+      if (is.null(s$core)) return(s$dirs)
+      # whether one would pass with the bounds dropped
+      bounded <- any(is.finite(sp$lower[cand][s$on]) | is.finite(sp$upper[cand][s$on]))
+      free <- bounded && {
+        if (is.null(R0)) R0 <<- rules(open, shut)
+        passes(R0, s)
+      }
+      # The columns to compute again (`rough`): those of the directions held
+      # whose rounding swamped a pin tried or would swamp a pin by hand
+      # (`by_hand()`, as the columns are: a pin that alone leaves the rest
+      # passing along its own direction, others in any direction that moves
+      # them); and whether, with those computed again, one would pass, as
+      # the bounds are or with them dropped. Where none would, a direction
+      # held with columns to compute again, or with no pin by hand that
+      # passes as the columns are, offers its pins by hand (`who`) for after
+      # the computing: a column whose rounding would then swamp one of them,
+      # in any direction that moves it, is computed again too (one that tied
+      # with the pin's own, twice its rounding, among them), until none
+      # would. Every column computed again is named: a paragraph names its
+      # direction's own, and, where it offers pins by hand for after the
+      # computing, those whose rounding would swamp one at a rounding tried
+      # (`seen`), as does one with no column of its own to compute again and
+      # no pin by hand that passes as the columns are. The pins by hand
+      # offered as the columns are stay those that pass as they are, but of
+      # the columns first named (`rough0`)
+      kept <- vapply(s$dirs, held, NA)
+      mine <- unique(unlist(lapply(s$dirs[kept], `[[`, "on")))
+      who <- lapply(s$dirs, pinnable)
+      ps <- unique(unlist(who))
+      by0 <- by1 <- seen <- by_hand(s, who, ps, R$can0, rr, R, unlist(who[kept]))
+      ok0 <- !lengths(by0)
+      rough <- rough0 <- intersect(unique(c(s$rough[!is.na(s$rough)], unlist(by0))), mine)
+      needs <- function() kept & vapply(seq_along(who), function(k) {
+        any(s$dirs[[k]]$on %in% rough) || !length(setdiff(who[[k]][ok0[match(who[[k]], ps)]], rough0))
+      }, NA)
+      r1 <- rr
+      pins <- again <- again_free <- FALSE
+      repeat {
+        if (length(rough)) {
+          r1 <- replace(rr, rough, 0)
+          again <- passes(rules(sp$lower[cand], sp$upper[cand], r1), s)
+          if (again) break
+          by1 <- by_hand(s, who, ps, R$can0, r1)
+          seen <- Map(union, seen, by1)
+        }
+        # the directions held's own first; once none is left, those that
+        # would swamp a pin offered for after the computing
+        more <- setdiff(intersect(unlist(by1), mine), rough)
+        if (!length(more)) pins <- TRUE
+        if (pins) more <- union(more, setdiff(unlist(by1[ps %in% unlist(who[needs()])]), rough))
+        if (!length(more)) break
+        rough <- c(rough, more)
+      }
+      if (length(rough)) again_free <- again || (bounded && passes(rules(open, shut, r1), s))
+      need <- needs()
+      # in the parameters' order
+      Map(function(x, w, k) {
+        at <- match(w, ps)
+        hand <- setdiff(w[ok0[at]], rough0)
+        named <- x$on[x$on %in% rough]
+        # one with no column of its own to compute again and no pin by hand
+        # as the columns are names those that refused its pins, as one that
+        # offers pins for after the computing does
+        if (k && (pins || !length(named) && !length(hand))) {
+          named <- sort(union(named, intersect(unlist(seen[at]), rough)))
+        }
+        c(x, list(rough = named, free = free, who = w, hand = hand,
+                  hand_sw = list(par = w[!ok0[at]], by = by0[at][!ok0[at]]),
+                  again = again, again_free = again_free))
+      }, s$dirs, who, need)
+    }), recursive = FALSE, use.names = FALSE)
   }
-  lapply(dirs, .mxl_alias, sx = sx)
+  # with the parameters whose columns' rounding would swamp each pin, those
+  # of its columns whose values dwarf their variation (`ill`) and, for a
+  # stop, what its message says (`.ident_held_text()`)
+  lapply(dirs, function(x) {
+    c(.mxl_alias(x, sx), list(
+      swamped = cand[x$swamped], ill = cand[x$on[rr[x$on] > 0]], rough = cand[x$rough],
+      free = isTRUE(x$free), who = cand[x$who], hand = cand[x$hand],
+      hand_sw = list(par = cand[x$hand_sw$par], by = lapply(x$hand_sw$by, function(b) cand[b])),
+      again = isTRUE(x$again), again_free = isTRUE(x$again_free)))
+  })
 }
 
 #' A flat direction's record: its moves, natural and scaled
@@ -1184,11 +2425,12 @@
 #' quiet column's are zero); with each row's alternative and its situation's
 #' first row's (with an outside option, the code after the last inside
 #' alternative's, whose level is 0). A block has up to eight times the rows
-#' of the one before. With `mags`, also each row's magnitudes of the values
-#' that it comes from, on the same scale: |z_r| + |z_f| (with an outside
-#' option |z_r|). A difference is often far smaller than its values
-#' (timestamps, x and x + age at a level of 1e8), and the values' rounding
-#' is relative to the values.
+#' of the one before. With `mags`, also each row's magnitudes, on the same
+#' scale: its situation's largest values in each column (`.situation_max()`),
+#' twice those for a difference of two of them (without an outside option).
+#' A difference is often far smaller than its values (timestamps, x and x +
+#' age at a level of 1e8), and the values' rounding is relative to the
+#' values they were computed from.
 #' @param d The prepared `input_data`.
 #' @param summ `.mxl_within_summary()`'s list.
 #' @param zcol The columns.
@@ -1223,13 +2465,13 @@
       Z <- cbind(d$X[r, kx, drop = FALSE],
                  d$W[if (by_alt) a else r, kw, drop = FALSE])[, put, drop = FALSE] /
         rep(summ$s1[zcol], each = length(r))
-      G <- if (mags) abs(Z)
+      G <- if (mags) .situation_max(abs(Z), Mc)[rep.int(seq_along(Mc), Mc), , drop = FALSE]
       if (!outside) {
         first <- cumsum(Mc) - Mc + 1
         b <- a[rep.int(first, Mc)][-first]
         a <- a[-first]
         Zf <- Z[rep.int(first, Mc), , drop = FALSE]
-        if (mags) G <- (G + abs(Zf))[-first, , drop = FALSE]
+        if (mags) G <- 2 * G[-first, , drop = FALSE]
         Z <- (Z - Zf)[-first, , drop = FALSE]
         Zf <- NULL
       }
@@ -1316,17 +2558,21 @@
 #' point; any other group's level joins the columns' combinations, so that
 #' pins are chosen for them together (`.mxl_location_pins()`).
 #'
-#' A dependence counts as exact when rounding can account for it
-#' (`.ident_null()`): what it leaves of the rows is within `.ident_tau()` of
-#' the magnitudes of the values that the rows come from, and of those that
-#' the levels add up (`.mxl_levels()`'s `qa`).
-#' The R factor of many row chunks carries rounding of its own, growing with
-#' the rows, so where it leaves a direction within 1e-7 of the columns' size
-#' (a candidate), a second pass refines it: the R factor of the rows in the
-#' rotated coordinates of its singular vectors, where Householder's rounding
-#' is each column's own, so a candidate's is that of its own small size.
-#' Rotated back, this is the factor (`R2`) that every decision reads.
-#' A candidate that is not exact is a near dependence.
+#' A dependence counts as exact when rounding can account for it, row by row
+#' (`.ident_refine()`): what it leaves of each row is weighed against the
+#' magnitudes of the values that the row comes from in its own columns (and
+#' those of the exact dependences that share columns with it), and of those
+#' that the levels add up (`.mxl_levels()`'s `qa`), so that no situation's
+#' magnitudes set another's rounding, nor another column's; and no column's
+#' allowance passes half of its own variation, so that a column that varies
+#' within situations keeps that variation, however small next to its values.
+#' The pooled factor, of many row chunks, carries rounding of its own,
+#' growing with the rows, so where it leaves a direction within 1e-7 of the
+#' columns' size (a candidate), or within 1e-7 of the magnitudes of their
+#' values, the second pass reads the rows in the rotated coordinates of its
+#' singular vectors, where Householder's rounding is each column's own, so a
+#' candidate's is that of its own small size. A candidate that is not exact
+#' is a near dependence.
 #'
 #' @param d The prepared `input_data`.
 #' @param sp The specification.
@@ -1342,7 +2588,10 @@
 #'   and powers of two: a natural effect times exp(`lscale`) is the
 #'   coordinates', times 2^`unit` the scaled one), `alone` (the pins of the
 #'   groups settled now, as `.mxl_location_pins()` returns them) and `ex`
-#'   (for `.ident_settle()`: `nt`, `R2`, `lam`, `tau`, `Q` and `QA` (the free
+#'   (for `.ident_settle()`: `nt`, `parts` (`.ident_parts()`'s list: the
+#'   factors and the columns' rounding weights that decide what is exact),
+#'   `R1` (the refined pooled factor, for the near dependences), `tau`, `Q`
+#'   and `QA` (the free
 #'   constants' moves per unit move of the columns, and the magnitudes they
 #'   come from), `G` (the joined groups' levels' moves) and `cand`).
 #' @noRd
@@ -1417,19 +2666,11 @@
     lam <- sqrt(lam^2 + colSums(qa[seq_len(n_alt), , drop = FALSE]^2 * cnt))
   }
   tau <- .ident_tau(p, depth)
-  R2 <- R
+  rf <- list(R = R, parts = list())
   X <- matrix(0, p, 0L)
-  if (p && ncol(.null_space(R))) {
-    V <- if (nrow(R)) svd(R, nu = 0L, nv = p)$v else diag(p)
-    M <- NULL
-    walk(function(Z, a, b) {
-      if (!nrow(Z)) return(FALSE)
-      f <- qr(rbind(M, rest(Z, a, b) %*% V), LAPACK = TRUE)
-      M <<- qr.R(f)[, order(f$pivot), drop = FALSE]
-      FALSE
-    })
-    R2 <- if (is.null(M)) matrix(0, 0L, p) else M %*% t(V)
-    X <- .ident_null(R2, lam, tau)
+  if (p && (ncol(.null_space(R)) || ncol(.ident_null(R, lam, 1e-7)))) {
+    rf <- .ident_refine(walk, R, rest, qa, tau, q)
+    X <- rf$exact
   }
   # the free constants that are not a settled group's root
   cf <- which(free & !seq_len(n_alt) %in% vapply(alone, function(x) match(x$pivot, asc), 1L))
@@ -1448,13 +2689,13 @@
     rbind(t, Q %*% t + G %*% C[p + seq_len(ng), , drop = FALSE])
   }
   null <- full(core)
-  if (ncol(null)) null <- qr.Q(qr(null))
+  null <- .orth(null)
   cand <- c(par, asc[cf])
   list(core = core, full = full, null = null, cand = cand,
        lscale = unname(c(summ$lscale[zcol], log(pmax(n_j[cf], 1)) / 2)),
        unit = unname(c(as.integer(round(log2(summ$s1[zcol]))), integer(length(cf)))),
        alone = alone,
-       ex = list(nt = p, R2 = R2, lam = lam, tau = tau, Q = Q, QA = QA, G = G))
+       ex = list(nt = p, parts = rf$parts, R1 = rf$R, tau = tau, Q = Q, QA = QA, G = G))
 }
 
 #' A flat direction's exact pattern of zeros
@@ -1484,7 +2725,8 @@
   nt <- ex$nt
   t <- seq_len(nt)
   ut <- C[t]
-  ug <- C[-t]
+  # the joined groups' levels (C[-t] would drop them all where nt is 0)
+  ug <- C[seq_along(C) > nt]
   size <- max(abs(C), 0)
   ug[abs(ug) <= 1e-12 * size] <- 0
   finish <- function(u, ok) {
@@ -1498,10 +2740,15 @@
   top <- max(abs(ut), 0)
   if (!(top > 1e-9 * size)) return(finish(numeric(nt), TRUE))
   anchor <- if (piv <= nt) piv else which.max(abs(ut))
-  can <- !t %in% others
+  # the set of exact directions that holds it (`.ident_parts()`), on whose
+  # columns' pass its support is read
+  pt <- Find(function(x) anchor %in% x$cols, ex$parts)
+  if (is.null(pt)) return(finish(ut, FALSE))
+  at <- function(on) match(on, pt$cols)
+  can <- !t %in% others & t %in% pt$cols
   for (cut in c(1e-3, 1e-6, 1e-9, 1e-12, 0)) {
     on <- which((abs(ut) > cut * top | t == anchor) & can)
-    nul <- .ident_null(ex$R2[, on, drop = FALSE], ex$lam[on], ex$tau)
+    nul <- .ident_null(pt$Rw[, at(on), drop = FALSE], pt$lam[at(on)], ex$tau)
     if (!ncol(nul)) next
     u_on <- drop(nul %*% crossprod(nul, ut[on]))
     k <- match(anchor, on)
@@ -1510,7 +2757,7 @@
     u[on] <- u_on * (ut[anchor] / u_on[k])
     rest <- setdiff(on, piv)
     ok <- piv > nt || !length(rest) ||
-      !ncol(.ident_null(ex$R2[, rest, drop = FALSE], ex$lam[rest], ex$tau))
+      !ncol(.ident_null(pt$Rw[, at(rest), drop = FALSE], pt$lam[at(rest)], ex$tau))
     return(finish(u, ok))
   }
   finish(ut, FALSE)
@@ -1543,6 +2790,11 @@
 #'   column of zeros, with an outside option) and `zero_col` (its name, for
 #'   each), `location` (the directions, as `.mxl_location_pins()` returns
 #'   them), `near` (`.mxl_near()`'s), `near_w` (`.mxl_spread_near()`'s),
+#'   `ill` (NULL, or, named by column, the variation within situations of
+#'   the columns that vary by less than 2^-32 of their values, relative to
+#'   these: `.mxl_within_summary()`), `ill_dep` (named by column, how such
+#'   columns enter a dependence through their rounding: `"comb"`, `"alt"`
+#'   or `"lone"`),
 #'   `.mxl_spread_null()`'s elements,
 #'   `fixes` (`.mxl_spread_fixes()`'s, where a spread direction is flat),
 #'   `sigma_lscale` (the logarithms of the scales of Sigma's rows: a natural
@@ -1557,6 +2809,9 @@
   # a column of zeros enters no utility (without an outside option it is one
   # more column that is constant within situations)
   empty <- sp$outside & summ$allzero
+  # the columns whose values dwarf their variation within situations: the
+  # kernels' utilities carry their values' rounding
+  ill <- which(!summ$allzero & !summ$quiet & summ$lam > 2^32)
 
   # --- location
   zcol <- rep(NA_integer_, length(param_names))
@@ -1575,8 +2830,18 @@
     asked[[key]]
   }
   at <- null_of(loc, zcol[loc])
-  location <- c(.mxl_location_pins(at, sp), at$alone)
+  # the rounding of an ill column's utilities, relative to its effect
+  rough <- numeric(length(param_names))
+  on_ill <- loc[zcol[loc] %in% ill]
+  rough[on_ill] <- summ$lam[zcol[on_ill]] * .Machine$double.eps
+  location <- c(.mxl_location_pins(at, sp, rough), at$alone)
   near <- .mxl_near(at, location)
+  # a fixed coefficient that a pin takes out of the model enters no utility,
+  # so its column's rounding there is moot; where the pin is held, the fit
+  # stops (`.mxl_ident_respond()`), and the column stays in the pins that it
+  # offers instead
+  taken <- Filter(function(x) !x$fixed && !length(x$stuck) && !length(x$swamped), location)
+  ill <- setdiff(ill, zcol[intersect(vapply(taken, `[[`, 1L, "pivot"), sp$idx$beta)])
   # W's columns within situations, for the spread
   ww <- .mxl_w_within(d, summ, wc, sp$outside, n_alt)
   near_w <- .mxl_spread_near(ww, which(!empty[wc]))
@@ -1590,12 +2855,16 @@
   logn <- sp$rc_dist == 1L
   law <- NULL
   alt <- if (nrow(d$W) != nrow(d$X)) d$alt_idx
+  # W's columns whose values dwarf their variation: the units read their
+  # differences alone, as of the centered columns, which the model cannot
+  # tell from them (the warning says what their rounding does to the fit)
+  centered <- wc %in% which(!summ$allzero & !summ$quiet & summ$lam > 2^32)
   ctx <- list(d = d, alt = alt, summ = summ, ww = ww, loc = loc, zcol = zcol, null_of = null_of,
-              lrms = summ$lscale[wc] - log(max(nrow(d$X), 1)) / 2,
+              lrms = summ$lscale[wc] - log(max(nrow(d$X), 1)) / 2, centered = centered,
               law = function(moved) {
                 if (is.null(law)) {
                   law <<- .mxl_lognormal_rows(d$W, d$M, d$Ti, sp$outside, summ$s1[wc],
-                                              summ$div[wc], logn, alt)
+                                              summ$div[wc], logn, alt, centered)
                 }
                 law(moved)
               })
@@ -1604,10 +2873,38 @@
   ch <- .chol_entries(sp)
   gone <- which((left[ch$k] | left[ch$j]) & !ch$pinned)
   spread <- .mxl_spread_null(ctx, sp, left)
+  # how each such column enters a dependence that the fit reports through
+  # its rounding (`.ident_ill_text()`): in the location, with other columns
+  # ("comb"), with the constants alone ("alt") or alone ("lone"); or within
+  # situations among W's columns (`ww$exact`), where the spread's flat
+  # directions move its entries of Sigma or its spread rests on a
+  # log-normal's shape (with others, or alone)
+  dep <- character()
+  for (x in location) for (i in x$ill) {
+    others <- setdiff(x$support, i)
+    kind <- if (length(setdiff(others, sp$idx$asc))) "comb" else if (length(others)) "alt" else "lone"
+    cn <- .ident_cols(i, sp)
+    if (is.na(dep[cn]) || kind == "comb") dep[cn] <- kind
+  }
+  if (ncol(ww$exact)) {
+    len <- rowSums(ww$exact^2)
+    at_l <- match(spread$shape, sp$idx$L)
+    at_l <- at_l[!is.na(at_l)]
+    moved <- c(spread$sigma_cols, ch$k[at_l], ch$j[at_l])
+    for (k in intersect(which(wc %in% ill & len > 1e-6 * max(len)), moved)) {
+      cn <- sp$w_names[k]
+      kind <- if (len[k] > 1 - 1e-6) "lone" else "comb"
+      if (is.na(dep[cn]) || kind == "comb") dep[cn] <- kind
+    }
+  }
   c(list(sp = sp, zero = c(zero, sp$idx$L[gone]),
          zero_col = c(c(sp$x_names, sp$w_names)[zcol[zero]],
                       sp$w_names[ifelse(left[ch$k], ch$k, ch$j)[gone]]),
          location = location, near = near, near_w = near_w,
+         ill = if (length(ill)) {
+           stats::setNames(1 / summ$lam[ill], c(sp$x_names, sp$w_names)[ill])
+         },
+         ill_dep = dep,
          sigma_lscale = ifelse(logn, 0, summ$lscale[wc]),
          units = if (is.null(d$Ti)) length(d$M) else length(d$Ti)),
     spread, list(fixes = if (spread$n_spread) .mxl_spread_fixes(ctx, sp, left, spread)))
@@ -1617,9 +2914,10 @@
 #'
 #' A combination of the free parameters' columns that varies within
 #' situations (or that the constants absorb) but for less than 1e-7 of the
-#' columns' own variation, by more than rounding can account for: the
-#' likelihood identifies it through that small variation alone. The pins'
-#' columns are left out: what they leave is the fit's.
+#' columns' own variation (on the pooled factor), by more than rounding can
+#' account for (`.mxl_location_space()`): the likelihood identifies it through
+#' that small variation alone. The pins' columns are left out: what they
+#' leave is the fit's.
 #' @param sx `.mxl_location_space()`'s list.
 #' @param location The pins.
 #' @returns NULL, or a list: `par` (the parameters that the near directions
@@ -1629,17 +2927,14 @@
 .mxl_near <- function(sx, location) {
   ex <- sx$ex
   ft <- setdiff(seq_len(ex$nt), match(vapply(location, `[[`, 1L, "pivot"), sx$cand))
-  if (!length(ft) || !nrow(ex$R2)) return(NULL)
-  R <- ex$R2[, ft, drop = FALSE]
+  if (!length(ft) || !nrow(ex$R1)) return(NULL)
+  R <- ex$R1[, ft, drop = FALSE]
   sv <- svd(R, nu = 0L, nv = length(ft))
   dd <- c(sv$d, numeric(length(ft) - length(sv$d)))
   small <- dd <= 1e-7 * max(dd[1L], 1)
   if (!any(small)) return(NULL)
-  E <- .ident_null(R, ex$lam[ft], ex$tau)
-  k <- sum(small) - ncol(E)
-  if (k < 1L) return(NULL)
-  N7 <- sv$v[, small, drop = FALSE]
-  B <- svd(N7 - E %*% crossprod(E, N7), nu = k, nv = 0L)$u
+  B <- .ident_beyond(sv$v[, small, drop = FALSE], .ident_exact_on(ex$parts, ft, ex$tau))
+  if (!ncol(B)) return(NULL)
   len <- rowSums(B^2)
   moved <- ex$Q[, ft, drop = FALSE] %*% B
   list(par = sx$cand[ft][len > 1e-6 * max(len)],
@@ -1679,37 +2974,36 @@
 #' The within factor of W's columns, for the spread
 #'
 #' The summary's factor on W's columns (`.mxl_within_summary()`), and where
-#' it leaves a direction within 1e-7, a second pass over the rows, rotated
-#' onto its singular vectors, whose factor has those small directions to the
-#' columns' own accuracy (as `.mxl_location_space()` reads the location's);
-#' the directions that rounding can account for (`.ident_null()`) are exact.
-#' The constants play no part: they move the utilities' location, not the
-#' random coefficients' spread.
+#' it leaves a direction within 1e-7 of the columns' size or of their values',
+#' a second pass over the rows (`.ident_refine()`), rotated onto its singular
+#' vectors, whose factors have those small directions to the columns' own
+#' accuracy (as `.mxl_location_space()` reads the location's); the directions
+#' that rounding can account for, row by row, are exact. The constants play
+#' no part: they move the utilities' location, not the random coefficients'
+#' spread.
 #' @param d The prepared `input_data`.
 #' @param summ `.mxl_within_summary()`'s list.
 #' @param wc W's columns in it.
 #' @param outside Whether the model has an outside option.
 #' @param n_alt The number of inside alternatives.
-#' @returns List: `R` (the factor, on unit-norm columns), `lam` (their
-#'   rounding weights), `tau` and `exact` (an orthonormal basis of the exact
-#'   directions, in columns).
+#' @returns List: `R` (the pooled factor, on unit-norm columns, or with the
+#'   rows read again the first pass's factor: `.ident_refine()`'s), `parts`
+#'   (`.ident_parts()`'s list), `tau` and `exact` (an orthonormal basis of the
+#'   exact directions, in columns).
 #' @noRd
 .mxl_w_within <- function(d, summ, wc, outside, n_alt) {
   p <- length(wc)
   R <- summ$R[, wc, drop = FALSE]
-  if (p && ncol(.null_space(R))) {
-    V <- if (nrow(R)) svd(R, nu = 0L, nv = p)$v else diag(p)
-    M <- NULL
-    .mxl_row_walker(d, summ, wc, outside, n_alt)(function(Z, a, b) {
-      if (!nrow(Z)) return(FALSE)
-      f <- qr(rbind(M, Z %*% V), LAPACK = TRUE)
-      M <<- qr.R(f)[, order(f$pivot), drop = FALSE]
-      FALSE
-    })
-    R <- if (is.null(M)) matrix(0, 0L, p) else M %*% t(V)
-  }
+  lam <- summ$lam[wc]
   tau <- .ident_tau(p)
-  list(R = R, lam = summ$lam[wc], tau = tau, exact = .ident_null(R, summ$lam[wc], tau))
+  rf <- list(R = R, parts = list())
+  exact <- matrix(0, p, 0L)
+  if (p && (ncol(.null_space(R)) || ncol(.ident_null(R, lam, 1e-7)))) {
+    rf <- .ident_refine(.mxl_row_walker(d, summ, wc, outside, n_alt), R,
+                        function(Z, a, b) Z, NULL, tau)
+    exact <- rf$exact
+  }
+  list(R = rf$R, parts = rf$parts, tau = tau, exact = exact)
 }
 
 #' The spread's near dependences
@@ -1731,13 +3025,104 @@
   dd <- c(sv$d, numeric(length(on) - length(sv$d)))
   small <- dd <= 1e-7 * max(dd[1L], 1)
   if (!any(small)) return(NULL)
-  E <- .ident_null(R, ww$lam[on], ww$tau)
-  k <- sum(small) - ncol(E)
-  if (k < 1L) return(NULL)
-  N7 <- sv$v[, small, drop = FALSE]
-  B <- svd(N7 - E %*% crossprod(E, N7), nu = k, nv = 0L)$u
+  B <- .ident_beyond(sv$v[, small, drop = FALSE], .ident_exact_on(ww$parts, on, ww$tau))
+  if (!ncol(B)) return(NULL)
   len <- rowSums(B^2)
   list(cols = on[len > 1e-6 * max(len)], size = min(sqrt(colSums((R %*% B)^2))))
+}
+
+#' Columns whose values dwarf their variation within situations, in words
+#'
+#' The kernels compute each row's utility from the values, so a difference
+#' between two rows carries the rounding of the values, about 2^-53 of
+#' them, which the column's variation within situations, `ratio` of its
+#' values (root mean squares), divides into. Where that rounding is as large
+#' as the variation, the variation can itself be rounding (a variable that
+#' is constant within situations, computed through others), which no value
+#' subtracted per situation removes: the text says so, for those columns.
+#' A column that enters a dependence that the fit reports through that
+#' rounding (`dep`) varies, but for it, as a combination of other columns,
+#' as the constants do, or not at all: subtracting a value per situation
+#' could keep the rounding as variation that the check takes for the
+#' column's own, so the text says to leave it out or to compute it again
+#' (`.ident_rough_remedy()`).
+#' @param ill `.mxl_identification()`'s `ill`.
+#' @param dep Its `ill_dep`.
+#' @param sp The specification.
+#' @noRd
+.ident_ill_text <- function(ill, dep = character(), sp = NULL) {
+  many <- length(ill) > 1L
+  r <- min(ill)
+  dep <- dep[intersect(names(ill), names(dep))]
+  apart <- setdiff(names(ill), names(dep))
+  rough <- setdiff(names(ill)[.Machine$double.eps / ill >= 1], names(dep))
+  some <- length(rough) > 1L
+  how <- function(kind, one, more) {
+    cols <- names(dep)[dep == kind]
+    if (length(cols)) paste(.ident_names(cols, 8L), if (length(cols) > 1L) more else one)
+  }
+  ways <- c(how("comb", "varies as a combination of other columns",
+                "vary as a combination of other columns"),
+            how("alt", "varies only as the constants do", "vary only as the constants do"),
+            how("lone", "takes one value", "take one value"))
+  paste0(
+    .ident_names(names(ill), 8L), if (many) " vary" else " varies",
+    " within choice situations by ", if (many) "as little as " else "only ",
+    formatC(r, digits = 2L, format = "g"), " of ", if (many) "their" else "its",
+    " values (root mean squares over the rows). The fit computes each utility from ",
+    "the values, so the utility differences carry rounding errors of about ",
+    formatC(.Machine$double.eps / r, digits = 2L, format = "g"), " times what ",
+    if (many) "these columns add" else "the column adds", " to them, in root mean ",
+    "square.",
+    if (length(apart)) paste0(
+      " Subtracting from ", if (!length(dep)) {
+        if (many) "each column" else "it"
+      } else if (length(apart) > 1L) {
+        paste("each of", .ident_names(apart, 8L))
+      } else apart,
+      " any one value per choice situation ",
+      "(its mean there, say) leaves the model as it is and removes them."),
+    if (length(dep)) paste0(
+      " Within situations, ", .ident_and(ways), if (length(ways) > 1L) ",",
+      " but for this rounding, ", if (length(ways) > 1L) "dependences" else "a dependence",
+      " that the fit reports. ", .ident_rough_remedy(names(dep), sp)),
+    if (length(rough)) paste0(
+      " Where the variation of ", .ident_names(rough, 8L), " within situations ",
+      "is itself rounding, as that of a variable that is constant within ",
+      "situations but computed through others can be, ", if (some) "they have" else "it has",
+      " none to estimate ", if (some) "coefficients" else "a coefficient", " from, ",
+      "and subtracting a value per situation does not change that: leave ",
+      if (some) "them" else "it", " out."),
+    " See `identification` in ?run_mxlogit.")
+}
+
+#' A weakly revealed direction of the spread, in words
+#' @param weak `.mxl_spread_weak()`'s list.
+#' @param chk `.mxl_identification()`'s list.
+#' @param units What the likelihood units are.
+#' @noRd
+.ident_spread_weak_text <- function(weak, chk, units) {
+  sp <- chk$sp
+  wn <- sp$w_names
+  many <- weak$n > 1L
+  what <- if (!weak$n) {
+    paste0("the random coefficients' spread along ", .ident_names(sp$names[weak$par], 8L))
+  } else if (is.null(weak$spread)) {
+    paste0(weak$n, " combinations of the random coefficients' covariance")
+  } else {
+    paste0(paste(apply(weak$spread, 2L, .ident_sigma_text, lscale = chk$sigma_lscale),
+                 collapse = "; "),
+           " (Sigma_<i><j> numbers the columns of W: ",
+           paste0(seq_along(wn), " = ", wn, collapse = ", "), ")")
+  }
+  paste0(
+    "The ", units, "s reveal ", what, " only through forms of their differences ",
+    "of W that weigh ", if (many) "them" else "it", " by ",
+    formatC(weak$size, digits = 2L, format = "g"), " of what they weigh the rest: ",
+    "more than rounding can account for, so the fit leaves ", if (many) "them" else "it",
+    " free, but the likelihood determines ", if (many) "them" else "it",
+    " through that small weight alone. Expect large standard errors and a slow fit. ",
+    "See `identification` in ?run_mxlogit.")
 }
 
 #' A near dependence of the spread, in words
@@ -1803,7 +3188,9 @@
 #'   columns of `W` whose pinned diagonal entries let them); `par` and `flat`
 #'   (the free Cholesky parameters, and the flat directions over them);
 #'   `shape` (the parameters that rest on a log-normal's shape); `wcols_drop`
-#'   (`W`'s columns that depend on others within situations) and `units_read`.
+#'   (`W`'s columns that depend on others within situations), `sigma_cols`
+#'   (those whose entries of Sigma the flat directions move) and
+#'   `units_read`.
 #' @noRd
 .mxl_spread_null <- function(ctx, sp, left, points = 2L) {
   d <- ctx$d
@@ -1834,12 +3221,19 @@
       x$dm[cbind(match(pt$k[on], x$m), on)] <- pt$dmean[on]
       B <- .grow_basis(B, crossprod(.complement(.span_basis(x$absorbed)), x$dm))
     }
+    hn <- if (length(pt$H)) svd(pt$H, nu = 0L, nv = 0L)$d[1L] else 1
     walk <- .mxl_spread_walk(d$W, d$M, d$Ti, sp$outside, summ$s1[wc], summ$div[wc],
                              pt$rows_of, B,
-                             .mxl_pooled_rank(Qw, pt$rows_of, B, pt$whole), pt$whole,
-                             ctx$alt, exact = TRUE, span = Qw)
+                             .mxl_pooled_rank(Qw, pt$rows_of, B, pt$whole, TRUE, hn),
+                             pt$whole, ctx$alt, exact = TRUE, span = Qw, hn = hn,
+                             centered = ctx$centered)
     x$null <- .complement(walk$B)
     x$read <- walk$read
+    # the directions that no unit shows by more than 1e-7 of its forms
+    weak <- walk$best < 1e-7
+    if (any(weak)) {
+      x$weak <- list(dir = walk$B[, weak, drop = FALSE], size = min(walk$best[weak]))
+    }
     x$moved <- .mxl_sigma_moves(x$null, pt)
     # of the null space, what leaves the units' laws as they are
     x$flat <- if (ncol(x$null) && any(logn & !left)) {
@@ -1861,7 +3255,8 @@
   null <- x$null
   out <- list(n_spread = 0L, spread = NULL, n_sigma = 0L, loose = integer(),
               off = integer(), par = pt$par, flat = null, shape = integer(),
-              wcols_drop = integer(), units_read = read)
+              wcols_drop = integer(), sigma_cols = integer(), units_read = read,
+              weak = .mxl_spread_weak(x$weak, pt))
   if (!ncol(null)) return(out)
   moves <- function(x) rowSums(x^2) > 1e-12
   if (!ncol(x$flat)) {
@@ -1894,6 +3289,7 @@
     # situations (LINPACK's choice on the unit-norm columns: later first)
     on <- moves(S)
     on <- sort(unique(c(rep(seq_len(K), seq_len(K))[on], sequence(seq_len(K))[on])))
+    out$sigma_cols <- on
     wq <- if (nrow(Rw)) qr(Rw[, on, drop = FALSE], tol = 1e-7) else list(rank = 0L, pivot = seq_along(on))
     out$wcols_drop <- sort(on[wq$pivot[seq_along(on) > wq$rank]])
   }
@@ -1907,6 +3303,31 @@
     out$off <- sort(off[which(size < log(1e-3) | size == min(size, Inf, na.rm = TRUE))])
   }
   out
+}
+
+#' The spread's weakly revealed directions, for the warning
+#'
+#' Their changes of Sigma (`.mxl_sigma_moves()`): as combinations of Sigma's
+#' entries, only the units' weak forms reveal them, and only by `size` of
+#' those forms. One or two are written out, as `.mxl_spread_null()` writes
+#' the flat ones; directions that leave Sigma as it is are named by their
+#' parameters.
+#' @param weak NULL, or the walk's: `dir` (the directions, in the point's
+#'   free entries) and `size`.
+#' @param pt The point (`.mxl_spread_point()`).
+#' @returns NULL, or a list: `spread` (NULL, or the combinations, a column
+#'   each), `n` (their number), `par` (the parameters that the directions
+#'   move) and `size`.
+#' @noRd
+.mxl_spread_weak <- function(weak, pt) {
+  if (is.null(weak)) return(NULL)
+  S <- .span_basis(.mxl_sigma_moves(weak$dir, pt), tol = 1e-6)
+  len <- rowSums(weak$dir^2)
+  list(spread = if (ncol(S) && ncol(S) <= 2L) {
+         matrix(unlist(lapply(.mxl_flat_directions(S, rev(seq_len(nrow(S)))), `[[`, "v")),
+                nrow(S))
+       },
+       n = ncol(S), par = pt$par[len > 1e-6 * max(len)], size = weak$size)
 }
 
 #' The fixes of a covariance that is not identified
@@ -1983,8 +3404,10 @@
   lc <- log(abs(move[keep])) - lscale[i] - lscale[j]
   cf <- sign(move[keep]) * exp(lc - max(lc))
   if (cf[1L] < 0) cf <- -cf
-  mag <- ifelse(abs(abs(cf) - 1) < 1e-3, "",
-                paste0(formatC(abs(cf), digits = 2L, format = "g"), " "))
+  # two significant digits, unpadded (formatC() pads "1" to "  1"); a
+  # coefficient that shows as 1 is left out
+  shown <- sprintf("%.2g", abs(cf))
+  mag <- ifelse(shown == "1", "", paste0(shown, " "))
   terms <- paste0(mag, sprintf("Sigma_%d%d", i, j))
   sgn <- ifelse(cf < 0, " - ", " + ")
   paste0(terms[1L], paste0(sgn[-1L], terms[-1L], collapse = ""))
@@ -2022,13 +3445,21 @@
     .warn_now(warningCondition(.ident_spread_near_text(chk$near_w, sp),
                                class = "choicer_near_dependence"))
   }
+  if (length(chk$ill)) {
+    .warn_now(warningCondition(.ident_ill_text(chk$ill, chk$ill_dep, sp),
+                               class = "choicer_near_dependence"))
+  }
+  if (!is.null(chk$weak)) {
+    .warn_now(warningCondition(.ident_spread_weak_text(chk$weak, chk, units),
+                               class = "choicer_near_dependence"))
+  }
   if (!length(loc) && !length(chk$zero) && !chk$n_spread && !length(chk$shape)) {
     return(list(pins = integer(), record = NULL))
   }
   pins <- vapply(loc, `[[`, 1L, "pivot")
   # a group of constants that concentrate_out_asc solves: none can be pinned
   conc <- any(pins %in% sp$solved)
-  held <- Filter(function(x) x$fixed || length(x$stuck), loc)
+  held <- Filter(function(x) x$fixed || length(x$stuck) || length(x$swamped), loc)
   stops <- character()
   for (col in unique(chk$zero_col)) {
     par <- nm[chk$zero[chk$zero_col == col]]
@@ -2124,8 +3555,9 @@
                " (Sigma_<i><j> numbers the columns of W: ",
                paste0(seq_along(wn), " = ", wn, collapse = ", "), ")")
       },
-      ", and along ", if (chk$n_sigma > 1L) "them" else "it",
-      " the likelihood is flat, but for simulation error.")
+      " by more than the rounding of their differences of W can account for, and along ",
+      if (chk$n_sigma > 1L) "them" else "it",
+      " the likelihood is flat, but for that rounding and simulation error.")
   }
   loose <- if (length(chk$loose)) {
     off <- chk$off
@@ -2173,21 +3605,113 @@
     "Fix: ", paste(fixes, collapse = "; or "), ".")
 }
 
+#' The columns of fixed coefficients and random coefficients' means
+#' @param i Positions in theta.
+#' @param sp The specification.
+#' @noRd
+.ident_cols <- function(i, sp) {
+  unique(ifelse(i %in% sp$idx$beta, sp$x_names[match(i, sp$idx$beta)],
+                sp$w_names[match(i, sp$idx$mu)]))
+}
+
+#' What to do with columns whose values dwarf their variation, in a dependence
+#'
+#' Their variation within situations is, but for their values' rounding, a
+#' combination of other columns' (or of none). Subtracting a value per
+#' situation from the stored values can keep the rounding, as variation that
+#' no longer looks like rounding: the check would find no dependence, and
+#' the fit would identify the direction from the rounding. Left out, a
+#' column of W takes its random coefficient's spread with it, and all of W
+#' every random coefficient, which leaves a multinomial logit.
+#' @param cols The columns' names.
+#' @param sp The specification, or NULL.
+#' @param then What leaving them out or computing them again can still need,
+#'   after "and then, where the fit still stops,": left out, they can leave a
+#'   dependence that their rounding did not cause; computed again, a column
+#'   can also differ from what its stored values show by their rounding, or
+#'   be a combination of others at its levels, which `prepare_mxl_data()`
+#'   drops.
+#' @param also Other ways: between the two, or after both where `then` is
+#'   given.
+#' @returns Two sentences.
+#' @noRd
+.ident_rough_remedy <- function(cols, sp = NULL, then = NULL, also = NULL) {
+  many <- length(cols) > 1L
+  w <- intersect(cols, sp$w_names)
+  spread <- if (length(w) && all(sp$w_names %in% w)) {
+    # with no random coefficient left, the model is a multinomial logit
+    paste0(" (which leaves no random coefficient: what remains is a multinomial logit, ",
+           "which run_mnlogit() fits)")
+  } else if (length(w)) {
+    paste0(" (which drops ", if (length(w) < length(cols)) {
+      paste0("the spread", if (length(w) > 1L) "s", " of the random coefficient",
+             if (length(w) > 1L) "s", " on ", .ident_names(w))
+    } else if (many) "their random coefficients' spreads" else "its random coefficient's spread",
+    " too)")
+  }
+  leave <- paste0("leave ", .ident_names(cols), " out", spread)
+  redo <- paste0("compute ", if (many) "them" else "it", " again from ", if (many) "their" else "its",
+                 " sources without the large part that ", if (many) "their" else "its",
+                 " values share within each choice situation")
+  # what either can still need follows both, and the other ways come after
+  ways <- if (length(then)) {
+    paste0(leave, ", or ", redo, ", and then, where the fit still stops, ", then,
+           if (length(also)) paste0("; or ", .ident_or(also)))
+  } else .ident_or(c(leave, also, redo))
+  paste0(toupper(substr(ways, 1L, 1L)), substring(ways, 2L),
+         ". Subtracting that part from the stored values instead can keep their rounding, ",
+         "which the fit would then take for variation.")
+}
+
+#' Alternatives, or items, in a sentence
+#' @noRd
+.ident_or <- function(x) {
+  if (length(x) < 2L) return(x)
+  paste0(paste(x[-length(x)], collapse = ", "), ", or ", x[length(x)])
+}
+
+#' Items, in a sentence
+#' @noRd
+.ident_and <- function(x) {
+  if (length(x) < 2L) return(x)
+  paste0(paste(x[-length(x)], collapse = ", "), ", and ", x[length(x)])
+}
+
 #' Why a location dependence's pin at 0 could move the maximum, in words
+#'
+#' Where a column's rounding swamped a pin tried, or would swamp one by
+#' hand (`x$rough`), the remedy is to leave that column out or to compute it
+#' again without the large part that its values share within situations
+#' (`.ident_rough_remedy()`), and then, where that leaves no set of pins
+#' that passes (`x$again`), to pin one parameter by hand or, where it would
+#' pass so (`x$again_free`), to drop the bounds. Those pins by hand
+#' (`x$who`) pass the check's tests once the columns named are computed
+#' again (`.mxl_location_pins()` names every column whose rounding would
+#' still swamp one, in any dependence that moves it); a log-normal mean
+#' among them comes with how to take its shift to 0. The pin is needed only
+#' where the fit still stops: the stored values give the dependences only up
+#' to their rounding, and a column computed again can be a combination of
+#' the others at its levels too, which `prepare_mxl_data()` drops. The pins
+#' by hand that pass the check's tests as the columns are
+#' come with it (`x$hand`); elsewhere they are the remedy. Either adds that
+#' dropping the bounds would do, where with them dropped a set of pins
+#' passes (`x$free`). The text names the pins by hand that such a column's
+#' rounding would swamp, where it has not named that column ("some of" the
+#' columns, where the pins would leave different ones).
 #'
 #' @param x The direction.
 #' @param sp The specification.
-#' @returns Two sentences, or three where a log-normal coefficient's shift is
-#'   in the direction.
+#' @returns Two to five sentences.
 #' @noRd
 .ident_held_text <- function(x, sp) {
   nm <- sp$names
   p <- nm[x$pivot]
   finite <- is.finite(sp$lower) | is.finite(sp$upper)
   are <- function(v, plural, single) if (length(v) > 1L) plural else single
+  col <- function(i) .ident_cols(i, sp)
   why <- if (x$fixed) {
     paste0("0 is outside ", p, "'s bounds, so it cannot be pinned there")
-  } else {
+  } else if (length(x$stuck)) {
     bounded <- x$stuck[finite[x$stuck]]
     shift <- setdiff(x$stuck, bounded)
     paste0("A pin of ", p, " at 0 could move the fit's maximum: ",
@@ -2200,15 +3724,73 @@
            }), collapse = " and "),
            ", so ", are(x$stuck, "they", "it"), " cannot absorb the pin")
   }
-  who <- setdiff(x$support, sp$solved)
-  logn <- intersect(x$support, sp$idx$mu[sp$rc_dist == 1L])
-  paste0(why, ". Pin ", if (length(who) > 1L) paste0("one of ", .ident_names(nm[who])) else "it",
-         " yourself (`lower` and `upper` at one value its bounds allow)",
-         if (any(finite[x$support])) ", or drop the bounds", ".",
-         if (length(logn)) {
-           paste0(" A large negative ", paste(nm[logn], collapse = " or "),
-                  " makes its shift vanish.")
-         })
+  # a direction that does not move its pivot is held with NA among these
+  # (`.mxl_location_pins()`), which names no column
+  swamped <- x$swamped[!is.na(x$swamped)]
+  self <- x$pivot %in% swamped
+  sw <- setdiff(swamped, x$pivot)
+  if ((self || length(sw)) && !x$fixed) {
+    cs <- col(sw)
+    why <- paste0(
+      if (is.null(why)) paste0("A pin of ", p, " at 0 would ") else paste0(why, ", and the pin would "),
+      paste(c(if (self) {
+        paste0("leave ", col(x$pivot), " in the utilities (its log-normal coefficient's shift ",
+               "at 1), and ", col(x$pivot), "'s values dwarf its variation within choice ",
+               "situations, so their rounding can swamp its effect")
+      }, if (length(sw)) {
+        paste0("move its effect onto the coefficient",
+               are(cs, "s", ""), " of ", .ident_names(cs), ", whose values dwarf ",
+               are(cs, "their", "its"), " variation within choice situations, at a scale ",
+               "where their rounding can swamp it")
+      }), collapse = "; it would also "))
+  }
+  if (is.null(why)) {
+    why <- paste0(p, "'s part in this dependence is within the rounding of the columns' ",
+                  "values, so a pin of it at 0 cannot hold the dependence")
+  }
+  # the pins by hand that such a column's rounding would swamp, where the
+  # text has not named the column; a lone pin whose own column stays (its
+  # bounds exclude 0) leaves "its own column" where that has its name, and
+  # pins that would leave different columns leave "some of" them
+  told <- if (!x$fixed) c(sw, if (self) x$pivot)
+  by <- sort(setdiff(unique(unlist(x$hand_sw$by)), told))
+  if (length(by)) {
+    hit <- vapply(x$hand_sw$by, function(b) any(b %in% by), NA)
+    bad <- x$hand_sw$par[hit]
+    some <- !all(vapply(x$hand_sw$by[hit], function(b) all(by %in% b), NA))
+    cb <- col(by)
+    own <- length(bad) == 1L && bad %in% by && identical(col(bad), nm[bad])
+    oth <- setdiff(by, if (own) bad)
+    why <- paste0(why, "; pinned by hand, ", if (length(bad) > 1L) "each of ",
+                  .ident_names(nm[bad]), " would leave ", if (some) "some of ",
+                  paste(c(if (own) "its own column", if (length(oth)) .ident_names(col(oth))),
+                        collapse = " and "),
+                  " in the utilities, whose values dwarf ", are(cb, "their", "its"),
+                  " variation within choice situations, at a scale where their rounding ",
+                  "can swamp the pin")
+  }
+  # a log-normal mean pinned far below 0 takes its coefficient's shift to 0
+  pin <- function(who, it = TRUE) {
+    logn <- intersect(who, sp$idx$mu[sp$rc_dist == 1L])
+    paste0("pin ", if (length(who) > 1L) {
+      paste0("one of ", .ident_names(nm[who]))
+    } else if (it && length(who) == 1L && who == x$pivot) "it" else nm[who],
+    " yourself (`lower` and `upper` at one value its bounds allow",
+    if (length(logn)) {
+      paste0("; a large negative ", paste(nm[logn], collapse = " or "), " makes its shift vanish")
+    }, ")")
+  }
+  if (length(x$rough)) {
+    then <- if (!x$again) {
+      paste0(pin(x$who, FALSE), if (x$again_free && !x$free) " or drop the bounds")
+    }
+    also <- c(if (x$free) "drop the bounds", if (length(x$hand)) pin(x$hand, FALSE))
+    return(paste0(why, ". ", .ident_rough_remedy(col(x$rough), sp, then, also)))
+  }
+  # with no pin by hand to offer, only dropping the bounds is left to say
+  if (!length(x$hand)) return(paste0(why, if (x$free) ". Drop the bounds", "."))
+  s <- paste0(pin(x$hand), if (x$free) ", or drop the bounds", ".")
+  paste0(why, ". ", toupper(substr(s, 1L, 1L)), substring(s, 2L))
 }
 
 #' A location dependence, in words
@@ -2248,8 +3830,8 @@
   }
   if (!length(others)) {
     return(paste0(
-      head, "its column takes one value within every choice situation, to within ",
-      "the rounding of its values, so it cancels from every utility difference."))
+      head, "its column takes one value within every choice situation, so it ",
+      "cancels from every utility difference."))
   }
   if (!length(rest)) {
     return(paste0(
@@ -2418,81 +4000,201 @@
   invisible(NULL)
 }
 
-#' Each pin's move of the utilities, row by row
+#' Each pin's moves of the utilities, summarized block by block
 #'
 #' Along a pin's flat direction a row's utility moves by the scaled moves
 #' (`fit$identification$scaled`) times its columns over 2^`unit`, plus its
 #' alternative's constant's move: terms of the columns' own magnitudes,
 #' whatever their units, which keep the part of a column that the direction
-#' needs but moves by little.
+#' needs but moves by little. The data are read in blocks of whole choice
+#' situations, of about `block` rows, and only summaries are kept, one set
+#' per pin. A row breaks the dependence by its move less its situation's
+#' first row's (by the move itself, with an outside option), measured
+#' against its situation's largest terms' magnitudes (`.situation_max()`,
+#' twice those for a difference of two rows), of which rounding leaves a few
+#' ulps: each break is measured against the values of its own situation,
+#' which no other situation's magnitudes can hide, whichever alternative
+#' comes first. Without an outside option a situation's level is its first
+#' row's move, measured against the same magnitudes.
 #' @param object A fit.
 #' @param d Data as `resolve_predict_newdata()` returns them, or the fit's
 #'   own (whose `W` can have a row per alternative).
-#' @returns A list over the pins: `move` (the rows'), `size` (the largest
-#'   term) and `tol` (the most rounding leaves of a dependence, over `size`:
-#'   the check's allowance per term, four times, at least 1e-12) and
-#'   `columns` (whether the direction moves a column's coefficient).
+#' @param weights `d`'s weights, one per choice situation, for its levels;
+#'   NULL for none (and no levels).
+#' @param base Data with as many situations as `d`, whose levels are
+#'   compared with `d`'s situation by situation; NULL for none.
+#' @param base_weights `base`'s weights.
+#' @param block The rows a block holds, about (a situation is never split).
+#' @returns A list over the pins: `brk` (`d`'s largest break), `tol` (the
+#'   most rounding leaves of a dependence, relative: the check's allowance
+#'   per term, four times, at least 1e-12) and `columns` (whether the
+#'   direction moves a column's coefficient); with weights, `level`, a list
+#'   of `nonzero` (whether a situation's level is more than `tol` of its
+#'   magnitudes), `mean` (the levels' weighted mean), `scale` (the
+#'   magnitudes', the weights taken as their absolute values) and `n` (the
+#'   situations); with `base`, `base` (`base`'s `level` list) and `moved`
+#'   (whether a situation's levels in `d` and `base` differ by more than
+#'   `tol` of the two rows' magnitudes).
 #' @noRd
-.alias_moves <- function(object, d) {
+.alias_pass <- function(object, d, weights = NULL, base = NULL, base_weights = NULL,
+                        block = 65536) {
   sc <- object$identification$scaled
   pm <- object$param_map
   nm <- names(object$coefficients)
-  per_alt <- !is.null(d$W) && nrow(d$W) != nrow(d$X)
   within <- !object$include_outside_option
-  lapply(sc$aliases, function(w) {
+  pins <- lapply(sc$aliases, function(w) {
     at <- match(names(w), nm)
-    unit <- sc$unit[names(w)]
-    col <- function(i) {
-      if (at[i] %in% pm$beta) return(d$X[, match(at[i], pm$beta)])
-      k <- match(at[i], pm$mu)
-      if (per_alt) d$W[d$alt_idx, k] else d$W[, k]
-    }
-    terms <- lapply(which(at %in% c(pm$beta, pm$mu)), function(i) {
-      w[[i]] * .times_pow2(col(i), -unit[[i]])
-    })
+    a <- at %in% pm$asc
+    i <- which(at %in% c(pm$beta, pm$mu))
     # a constant is its alternative's; without an outside option alternative
     # 1 has none
-    a <- at %in% pm$asc
-    move <- if (any(a)) {
-      level <- numeric(length(pm$asc) + within)
-      level[match(at[a], pm$asc) + within] <- w[a]
-      level[d$alt_idx]
-    } else {
-      0
+    level <- if (any(a)) {
+      lv <- numeric(length(pm$asc) + within)
+      lv[match(at[a], pm$asc) + within] <- w[a]
+      lv
     }
-    list(move = Reduce(`+`, terms, move),
-         size = max(abs(w[a]), vapply(terms, function(z) max(abs(z)), 0)),
-         tol = max(1e-12, 4 * (sc$tau %||% 1e-12) * length(w)),
-         columns = length(terms) > 0L)
+    list(at = at[i], w = unname(w[i]), unit = unname(sc$unit[names(w)[i]]), level = level,
+         tol = max(1e-12, 4 * (sc$tau %||% 1e-12) * length(w)))
   })
-}
-
-#' How far new data break the dependences of the check's pins
-#'
-#' A pin's direction moves each row's utility (`.alias_moves()`); the data
-#' keep the dependence where the moves are one amount within each situation
-#' (none, with an outside option). The break is the largest move left, over
-#' the largest of the direction's terms: 0 where the data keep the
-#' dependence, at most the rounding that the check allowed it (`tol`) where
-#' they keep it to within that. A finite difference breaks it by its step
-#' over that largest term (x + 1e-6 for one alternative, x + age kept: 1e-6
-#' over the largest |x + age|), and its change in the predictions is then
-#' the pin's alone. Data stored with fewer digits than the estimation data
-#' break it by their rounding, which can be more: no cutoff above rounding
-#' tells the two apart.
-#' @param object A fit.
-#' @param d The data.
-#' @param mv `.alias_moves()`'s list for them.
-#' @returns A numeric vector, one per pin: the break.
-#' @noRd
-.alias_broken <- function(object, d, mv) {
-  within <- !object$include_outside_option
-  first <- if (within) rep.int(cumsum(as.numeric(d$M)) - d$M + 1, d$M)
-  vapply(mv, function(x) {
-    off <- if (within) x$move - x$move[first] else x$move
-    b <- max(abs(off))
-    if (isTRUE(b > 0)) b / x$size else 0
-  }, 0)
+  K <- length(pins)
+  # one pin's moves of a block's rows (alternatives `alt`), and the
+  # magnitudes of their terms
+  moves <- function(dd, p, rows, alt) {
+    per_alt <- !is.null(dd$W) && nrow(dd$W) != nrow(dd$X)
+    move <- if (!is.null(p$level)) p$level[alt]
+    mag <- if (!is.null(p$level)) abs(move)
+    for (i in seq_along(p$at)) {
+      col <- if (p$at[i] %in% pm$beta) {
+        dd$X[rows, match(p$at[i], pm$beta)]
+      } else if (per_alt) {
+        dd$W[alt, match(p$at[i], pm$mu)]
+      } else {
+        dd$W[rows, match(p$at[i], pm$mu)]
+      }
+      z <- p$w[i] * .times_pow2(col, -p$unit[i])
+      move <- if (is.null(move)) z else move + z
+      mag <- if (is.null(mag)) abs(z) else mag + abs(z)
+    }
+    list(move = move, mag = mag)
+  }
+  levels <- within && !is.null(weights)
+  aligned <- levels && !is.null(base)
+  N <- length(d$M)
+  J1 <- length(pm$asc) + within
+  any_const <- any(vapply(pins, function(p) !length(p$at), NA))
+  brk <- numeric(K)
+  acc <- function() list(nonzero = logical(K), lsum = numeric(K), ssum = numeric(K), wsum = 0)
+  A <- acc()
+  B <- acc()
+  moved <- logical(K)
+  # a block's levels and their rows' magnitudes, accumulated
+  add <- function(S, lv, mg, wt, tol, k) {
+    S$nonzero[k] <- S$nonzero[k] || any(abs(lv) > tol * mg, na.rm = TRUE)
+    S$lsum[k] <- S$lsum[k] + sum(wt * lv)
+    S$ssum[k] <- S$ssum[k] + sum(abs(wt) * mg)
+    S
+  }
+  # blocks of whole situations, of at most `block` rows of each data (one
+  # situation where it alone has more): no vector as long as the data
+  from <- 1
+  row0 <- 0
+  row0_b <- 0
+  while (from <= N) {
+    s <- from:min(N, from + block - 1)
+    cm <- cumsum(as.numeric(d$M[s]))
+    fits <- cm <= block
+    if (aligned) {
+      cmb <- cumsum(as.numeric(base$M[s]))
+      fits <- fits & cmb <= block
+    }
+    n <- max(1L, sum(fits))
+    s <- s[seq_len(n)]
+    m <- diff(c(0, cm[seq_len(n)]))
+    rows <- row0 + seq_len(cm[n])
+    st <- as.integer(cumsum(m) - m + 1)
+    row0 <- row0 + cm[n]
+    if (aligned) {
+      mb <- diff(c(0, cmb[seq_len(n)]))
+      rows_b <- row0_b + seq_len(cmb[n])
+      st_b <- as.integer(cumsum(mb) - mb + 1)
+      row0_b <- row0_b + cmb[n]
+    }
+    alt <- d$alt_idx[rows]
+    if (within) f <- rep.int(st, m)
+    if (aligned) alt_b <- base$alt_idx[rows_b]
+    if (any_const) {
+      # a direction of constants alone moves a row by its alternative's
+      # constant: the block's pairs of a row's alternative and its
+      # situation's first row's (its alternatives, with an outside option)
+      # are all it needs, and the situations' first rows' alternatives
+      u <- unique(if (within) alt + J1 * (alt[f] - 1) else alt)
+      ua <- (u - 1) %% J1 + 1
+      ub <- (u - 1) %/% J1 + 1
+      af <- alt[st]
+      if (aligned) bf <- alt_b[st_b]
+    }
+    for (k in seq_len(K)) {
+      p <- pins[[k]]
+      if (!length(p$at)) {
+        lvl <- p$level
+        # NaN, 0 / 0, where no constant moves the rows
+        r <- if (within) {
+          abs(lvl[ua] - lvl[ub]) / (abs(lvl[ua]) + abs(lvl[ub]))
+        } else {
+          abs(lvl[ua]) / abs(lvl[ua])
+        }
+        brk[k] <- max(brk[k], r, na.rm = TRUE)
+        if (levels) {
+          lv <- lvl[af]
+          mg <- abs(lv)
+          A <- add(A, lv, mg, weights[s], p$tol, k)
+          if (aligned) {
+            lb <- lvl[bf]
+            gb <- abs(lb)
+            B <- add(B, lb, gb, base_weights[s], p$tol, k)
+            moved[k] <- moved[k] || any(abs(lv - lb) > p$tol * (mg + gb), na.rm = TRUE)
+          }
+        }
+        next
+      }
+      mv <- moves(d, p, rows, alt)
+      a <- mv$move
+      gs <- .situation_max(matrix(mv$mag), m)[, 1L]
+      g <- gs[rep.int(seq_len(n), m)]
+      # NaN, 0 / 0, where no term moves the rows
+      r <- if (within) abs(a - a[f]) / (2 * g) else abs(a) / g
+      brk[k] <- max(brk[k], r, na.rm = TRUE)
+      if (levels) {
+        lv <- a[st]
+        mg <- gs
+        A <- add(A, lv, mg, weights[s], p$tol, k)
+        if (aligned) {
+          mvb <- moves(base, p, rows_b, alt_b)
+          lb <- mvb$move[st_b]
+          gb <- .situation_max(matrix(mvb$mag), mb)[, 1L]
+          B <- add(B, lb, gb, base_weights[s], p$tol, k)
+          moved[k] <- moved[k] || any(abs(lv - lb) > p$tol * (mg + gb), na.rm = TRUE)
+        }
+      }
+    }
+    if (levels) A$wsum <- A$wsum + sum(weights[s])
+    if (aligned) B$wsum <- B$wsum + sum(base_weights[s])
+    from <- from + n
+  }
+  summary_of <- function(S, k, n) {
+    list(nonzero = S$nonzero[k], mean = S$lsum[k] / S$wsum, scale = S$ssum[k] / abs(S$wsum),
+         n = n)
+  }
+  out <- lapply(seq_len(K), function(k) {
+    x <- list(brk = brk[k], tol = pins[[k]]$tol, columns = length(pins[[k]]$at) > 0L)
+    if (levels) x$level <- summary_of(A, k, N)
+    if (aligned) {
+      x$base <- summary_of(B, k, N)
+      x$moved <- moved[k]
+    }
+    x
+  })
+  stats::setNames(out, names(sc$aliases))
 }
 
 #' Warn where predictions on new data depend on the check's pins
@@ -2504,28 +4206,37 @@
 #' or a characteristic whose mean effect is in the constants, or that puts
 #' together alternatives that never shared a situation, predicts from one of
 #' many coefficients that fit the estimation data alike. The moves are taken
-#' on the scaled effects (`.alias_moves()`), so a column that the dependence
-#' needs counts however little it moves, and the tolerance is the rounding
-#' that the check allowed the dependence.
+#' on the scaled effects, so a column that the dependence needs counts
+#' however little it moves, and each row's break against the values of its
+#' own situation (`.alias_pass()`); the tolerance is the rounding that the
+#' check allowed the dependence. A finite difference breaks it by its step
+#' over the values it combines in the rows compared (x + 1e-6 for one
+#' alternative, x + age kept: 1e-6 over those rows' |x| + |x + age|), and
+#' its change in the predictions is then the pin's alone. Data stored with
+#' fewer digits than the estimation data break it by their rounding, which
+#' can be more: no cutoff above rounding tells the two apart.
 #' @param object A fit.
 #' @param d The new data, as `resolve_predict_newdata()` returns them.
+#' @param pass NULL, or `.alias_pass()`'s list on them, where the caller
+#'   has read them already.
 #' @returns NULL, invisibly.
 #' @noRd
-.warn_newdata_aliases <- function(object, d) {
+.warn_newdata_aliases <- function(object, d, pass = NULL) {
   if (!length(object$identification$scaled$aliases)) return(invisible(NULL))
-  mv <- .alias_moves(object, d)
-  brk <- .alias_broken(object, d, mv)
-  broken <- brk > vapply(mv, `[[`, 0, "tol")
+  if (is.null(pass)) pass <- .alias_pass(object, d)
+  brk <- vapply(pass, `[[`, 0, "brk")
+  broken <- brk > vapply(pass, `[[`, 0, "tol")
   if (any(broken)) {
     warning(warningCondition(paste0(
       "`newdata` breaks the dependence", if (sum(broken) > 1L) "s",
       " for which the fit pinned ", .ident_names(names(brk)[broken]),
       " at 0 (fit$identification$aliases), by up to ",
-      format(signif(max(brk[broken]), 2)), " of the largest value that ",
+      format(signif(max(brk[broken]), 2)), " of the values that ",
       if (sum(broken) > 1L) "they combine" else "it combines",
-      ". The estimation data fit any other value as well, but these ",
-      "predictions change with it, in proportion to the break: data stored ",
-      "with fewer digits than the estimation data break it by their rounding."),
+      " in a choice situation. The estimation data fit any other value as ",
+      "well, but these predictions change with it, in proportion to the ",
+      "break: data stored with fewer digits than the estimation data break ",
+      "it by their rounding."),
       class = "choicer_unidentified_specification"))
   }
   invisible(NULL)
@@ -2539,52 +4250,63 @@
 #' scenarios is determined only where the level is the same in both. New data
 #' are compared with the estimation data situation by situation, in order,
 #' where the fit keeps them and they have as many situations; otherwise a
-#' direction that moves a column's coefficient and gives a situation a level
-#' is enough for the warning. A direction of constants alone gives a group of
-#' alternatives' situations their level, a normalization as the reference
-#' alternative's is: compared, a situation's change is determined where its
-#' group is the same. Directions that the new data break have their own
-#' warning (`.warn_newdata_aliases()`).
+#' direction that moves a column's coefficient and gives a situation of
+#' either data a level is enough for the warning. A direction of constants
+#' alone gives a group of alternatives' situations their level, a
+#' normalization as the reference alternative's is: compared, a situation's
+#' change is determined where its group is the same. A change in the
+#' weighted mean (`mean`, for the mean consumer surplus) is determined only
+#' where the levels' weighted means are the same in both data, each with
+#' its own weights (the estimation data's are the fit's): weights alone can
+#' move it, and so can another mix of groups. Their difference is measured
+#' against the weighted means of the levels' magnitudes, with an allowance
+#' for the sums' rounding. Directions that the new data break have their own
+#' warning (`.warn_newdata_aliases()`), given first, from the same pass over
+#' the data, which are read block by block (`.alias_pass()`).
 #' @param object A fit.
 #' @param d The new data, as `resolve_predict_newdata()` returns them.
 #' @param what The quantity, for the warning.
+#' @param mean Whether the weighted mean is compared as well.
 #' @returns NULL, invisibly.
 #' @noRd
-.warn_welfare_levels <- function(object, d, what) {
-  if (!length(object$identification$scaled$aliases) || object$include_outside_option) {
-    return(invisible(NULL))
-  }
-  first <- cumsum(as.numeric(d$M)) - d$M + 1
-  mv <- .alias_moves(object, d)
-  keep <- .alias_broken(object, d, mv) <= vapply(mv, `[[`, 0, "tol")
+.warn_welfare_levels <- function(object, d, what, mean = FALSE) {
+  if (!length(object$identification$scaled$aliases)) return(invisible(NULL))
+  if (object$include_outside_option) return(.warn_newdata_aliases(object, d))
   base <- object[["data"]]
-  if (!is.null(base) && length(base$M) == length(d$M)) {
-    old <- .alias_moves(object, base)
-    at <- cumsum(as.numeric(base$M)) - base$M + 1
-    moved <- keep & vapply(seq_along(mv), function(k) {
-      isTRUE(max(abs(mv[[k]]$move[first] - old[[k]]$move[at])) >
-               mv[[k]]$tol * max(mv[[k]]$size, old[[k]]$size))
-    }, NA)
-    if (any(moved)) {
+  same <- !is.null(base) && length(base$M) == length(d$M)
+  wd <- d$weights %||% rep(1, length(d$M))
+  wb <- if (!is.null(base)) base$weights %||% rep(1, length(base$M))
+  pass <- .alias_pass(object, d, weights = wd, base = if (same) base, base_weights = wb)
+  .warn_newdata_aliases(object, d, pass)
+  if (!is.null(base) && !same) {
+    old <- .alias_pass(object, base, weights = wb)
+    for (k in seq_along(pass)) pass[[k]]$base <- old[[k]]$level
+    rm(old)
+  }
+  keep <- vapply(pass, function(x) x$brk <= x$tol, NA)
+  nm <- names(pass)
+  if (same) {
+    warned <- keep & vapply(pass, `[[`, NA, "moved")
+    if (any(warned)) {
       warning(warningCondition(paste0(
         "`newdata` changes, from the estimation data's, the amount that the ",
-        "dependence", if (sum(moved) > 1L) "s", " for which the fit pinned ",
-        .ident_names(names(mv)[moved]), " at 0 (fit$identification$aliases) ",
-        "add", if (sum(moved) == 1L) "s", " to all of a choice situation's ",
+        "dependence", if (sum(warned) > 1L) "s", " for which the fit pinned ",
+        .ident_names(nm[warned]), " at 0 (fit$identification$aliases) ",
+        "add", if (sum(warned) == 1L) "s", " to all of a choice situation's ",
         "utilities. The choices do not determine that amount, so the change in ",
         what, " from the estimation data depends on the pin: other values fit ",
         "them as well and give other changes."),
         class = "choicer_unidentified_specification"))
     }
   } else {
-    level <- keep & vapply(mv, function(x) {
-      x$columns && isTRUE(max(abs(x$move[first])) > x$tol * x$size)
+    warned <- keep & vapply(pass, function(x) {
+      x$columns && (x$level$nonzero || isTRUE(x$base$nonzero))
     }, NA)
-    if (any(level)) {
+    if (any(warned)) {
       warning(warningCondition(paste0(
-        "The dependence", if (sum(level) > 1L) "s", " for which the fit pinned ",
-        .ident_names(names(mv)[level]), " at 0 (fit$identification$aliases) ",
-        "add", if (sum(level) == 1L) "s", " to all of a choice situation's ",
+        "The dependence", if (sum(warned) > 1L) "s", " for which the fit pinned ",
+        .ident_names(nm[warned]), " at 0 (fit$identification$aliases) ",
+        "add", if (sum(warned) == 1L) "s", " to all of a choice situation's ",
         "utilities an amount that the choices do not determine, and ",
         if (is.null(base)) {
           "the fit keeps no data (keep_data = FALSE)"
@@ -2592,6 +4314,26 @@
           "`newdata` has another number of choice situations than the estimation data"
         }, " to compare `newdata`'s with: a change in ", what, " between ",
         "scenarios is determined only where that amount is the same in both."),
+        class = "choicer_unidentified_specification"))
+    }
+  }
+  if (mean && !is.null(base)) {
+    shifted <- keep & !warned & vapply(pass, function(x) {
+      a <- x$level
+      b <- x$base
+      isTRUE(abs(a$mean - b$mean) >
+               (x$tol + (a$n + b$n) * .Machine$double.eps) * (a$scale + b$scale))
+    }, NA)
+    if (any(shifted)) {
+      warning(warningCondition(paste0(
+        "The weighted mean of the amount that the dependence",
+        if (sum(shifted) > 1L) "s", " for which the fit pinned ",
+        .ident_names(nm[shifted]), " at 0 (fit$identification$aliases) ",
+        "add", if (sum(shifted) == 1L) "s", " to all of a choice situation's ",
+        "utilities differs between `newdata`, with its weights, and the ",
+        "estimation data. The choices do not determine that amount, so the change in ",
+        "the mean ", what, " (mean_cs) from the estimation data depends on the ",
+        "pin: other values fit them as well and give other changes."),
         class = "choicer_unidentified_specification"))
     }
   }

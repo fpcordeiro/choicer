@@ -14,10 +14,11 @@
 #' @param needs_draws Whether MXL draw metadata (`draws_info`) is required.
 #' @param weights Optional prediction weights for the newdata path (one per
 #'   choice situation, as in `predict()`); ignored when `newdata` is NULL.
+#' @param aliases As for `resolve_predict_newdata()`.
 #' @returns List with `X`, `W`, `alt_idx`, `M`, `N`, `weights`.
 #' @noRd
 .surplus_resolve_data <- function(object, newdata, needs_draws = FALSE,
-                                  weights = NULL) {
+                                  weights = NULL, aliases = TRUE) {
   if (is.null(newdata)) {
     # [["data"]]: $data would partial-match data_spec if the element is absent
     d <- object[["data"]]
@@ -35,7 +36,7 @@
       stop("Prediction with newdata requires stored draw metadata ",
            "('draws_info'). Refit to enable newdata prediction.")
     }
-    resolve_predict_newdata(object, newdata, weights = weights)
+    resolve_predict_newdata(object, newdata, weights = weights, aliases = aliases)
   }
 }
 
@@ -167,7 +168,7 @@ logsum.choicer_mnl <- function(object, newdata = NULL, ...) {
 #' @rdname logsum
 #' @export
 logsum.choicer_mxl <- function(object, newdata = NULL, ...) {
-  d <- .surplus_resolve_data(object, newdata, needs_draws = TRUE)
+  d <- .surplus_resolve_data(object, newdata, needs_draws = TRUE, aliases = FALSE)
   if (!is.null(newdata)) .warn_welfare_levels(object, d, "logsum")
   .logsum_mxl_core(object, d)
 }
@@ -479,8 +480,8 @@ consumer_surplus.choicer_mxl <- function(object, price_var, newdata = NULL,
   alpha <- unname(object$coefficients[price_idx])
 
   d <- .surplus_resolve_data(object, newdata, needs_draws = TRUE,
-                             weights = weights)
-  if (!is.null(newdata)) .warn_welfare_levels(object, d, "consumer surplus")
+                             weights = weights, aliases = FALSE)
+  if (!is.null(newdata)) .warn_welfare_levels(object, d, "consumer surplus", mean = TRUE)
   cs <- .logsum_mxl_core(object, d) / (-alpha)
 
   # Delta-method SE for the simulated logsum is deferred; use Krinsky-Robb
