@@ -786,29 +786,83 @@ designs of their own, described where they appear.
     (a product characteristic in a cross-section of markets), or a group of
     alternatives that shares no choice situation with the rest. Along it the
     likelihood is exactly flat, whatever the draws. It counts as exact where
-    rounding can account for it: with each column scaled by a power of two
-    to at most 1, the combination's differences within every situation are
-    within 64 units of 2^-52 of the values that they come from. So is a
-    column alone: `1e15 + k`, for `k` from 0 to 3, varies within situations
-    by 3e-15 of its values and is pinned as if it took one value there
-    (centered, it keeps its variation). One whose
-    differences are larger, but below 1e-7 of the columns' own variation, is
-    a near dependence, which the likelihood determines through that small
+    rounding can account for it: with each column scaled by a power of two to at
+    most 1, the combination's differences within situations are within 64 units
+    of 2^-52 of the values that they come from, each row against the largest
+    values of its own situation, whichever alternative comes first, in the
+    dependence's own columns (and those of any exact dependence that shares a
+    column or a constant with it, as long as each of their combinations that
+    leaves out one of those columns holds on the columns that it involves), in
+    root mean square over the rows, so that no situation's values set another's
+    allowance and no other column hides where it breaks; and within half of what
+    its columns themselves vary. A column alone that varies within any situation
+    is never exact: `1e15 + k`, for `k` from 0 to 3, varies within situations by
+    3e-15 of its values and keeps its coefficient, with a warning (class
+    `choicer_near_dependence`) that the utility differences carry its values'
+    rounding, about 0.2 times what it adds to them (centered, it carries none).
+    Where the variation is itself rounding, as that of a variable constant
+    within situations but computed through others (`(x + age) - x`), the warning
+    says to leave the column out: no value per situation removes it. Next to
+    columns that account for its variation it can be part of an exact
+    dependence: `w = 1e15 + x1 - x2`, next to `x1` and `x2`, differs from `x1 -
+    x2` within situations by the rounding of 1e15 alone, and is pinned. Where
+    the warning on such a column's values remains (on a random coefficient,
+    say), it says to leave the column out or to compute it again without its
+    large common part, not to subtract a value per situation: that can keep
+    the rounding, as variation, and the dependence would then no longer be
+    seen. One
+    whose differences are larger, but below 1e-7 of the columns' own variation,
+    is a near dependence, which the likelihood determines through that small
     variation alone: the fit pins nothing for it and warns (class
-    `choicer_near_dependence`), under `"warn"` and `"stop"` alike. The fit
-    sets one of an exact dependence's parameters to 0 and warns (class
-    `choicer_unidentified_specification`), saying what absorbs its effect,
-    and reports it as `lm()` reports an aliased coefficient: estimate 0,
-    standard error NA, marked "pinned" by `summary()`. The fit is that of the model without the parameter: in our
-    tests the estimates agree to the optimizer's tolerance, and at a common
-    estimate the standard errors agree to 1e-15 under every `se_method`. It
-    pins a random coefficient's mean before a fixed coefficient, a fixed
-    coefficient before a constant, and a later column before an earlier one,
-    but first a parameter whose range has an end. The others must absorb the
-    pin within their own ranges: the bounds in `lower` and `upper` and, for a
-    log-normal coefficient, whose shift exp(mu) enters the location, the
-    positive numbers. Where no pin at 0 leaves the maximum where it is, the
-    fit stops and says how to pin one parameter by hand. A log-normal
+    `choicer_near_dependence`), under `"warn"` and `"stop"` alike. The fit sets
+    one of an exact dependence's parameters to 0 and warns (class
+    `choicer_unidentified_specification`), saying what absorbs its effect, and
+    reports it as `lm()` reports an aliased coefficient: estimate 0, standard
+    error NA, marked "pinned" by `summary()`. The fit is that of the model
+    without the parameter: in our tests the estimates agree to the optimizer's
+    tolerance, and at a common estimate the standard errors agree to 1e-15 under
+    every `se_method`. It pins a random coefficient's mean before a fixed
+    coefficient, a fixed coefficient before a constant, and a later column
+    before an earlier one, but first the fixed coefficient or normal
+    coefficient's mean of a column whose values dwarf its variation within
+    situations (by a factor above 2^32), and then a parameter whose range has
+    an end. The fit computes the utilities from the values, so such a column's
+    utilities carry the rounding of its values. Pinned at 0, a fixed
+    coefficient takes the column out of them, and a normal coefficient's mean
+    all but its spread's part, which the unchecked fit has too; a log-normal
+    mean leaves the column in, at a shift of 1. The pin of another parameter
+    would move that parameter's effect onto the column's coefficient, where the
+    rounding can swamp it. The fit takes no pin under which a moved effect
+    would carry more than 2^-20 of it in rounding, and more than twice what it
+    carried before, nor the pin of a log-normal mean whose column would keep
+    more than 2^-20 of its effect in rounding. Where every pin of a dependence
+    is refused, the fit stops, as below, and warns on such a column's values.
+    It says to leave the column out, or to compute it again from its sources
+    without the large part that its values share within each situation, and
+    then, where the fit would still stop, to pin a parameter by hand, or to drop
+    the bounds where that would leave a pin (computed again, a column can be a
+    combination of other covariates at its levels too, which
+    `prepare_mxl_data()` drops, and its values' rounding can have hidden how it
+    differs from them: where the fit still stops, its message names any pins
+    that remain); it names every column whose rounding would swamp such a pin,
+    in any dependence that the pinned parameter enters. It reads off the stored
+    values whether computing the columns again would do, so the fit can still
+    stop where it says that computing them again would do (as where the columns'
+    sources are themselves nearly dependent). Of the pins by hand for the
+    columns as they are, it offers those that pass the same tests of rounding:
+    along the direction the pin moves where the fit's own pins of the other
+    dependences then pass (among the first sets of them it tries), and otherwise
+    in every dependence that the pinned parameter enters. With the pin taken,
+    the fit checks again, and at such columns' rounding it can find a dependence
+    that the pin leaves. The others must absorb the pin within their own ranges:
+    the bounds in `lower` and `upper` and, for a log-normal coefficient, whose
+    shift exp(mu) enters the location, the positive numbers. Where no pin at 0
+    leaves the maximum where it is, the fit stops and says how to pin one
+    parameter by hand, and to drop the bounds where that would leave a pin.
+    Whether a pin by hand leaves the maximum where it is depends on its value
+    and, where the fit stops on several dependences, on the pins taken together:
+    the others still absorb it only within their ranges, and pins together can
+    move an effect onto a column whose rounding swamps it. A log-normal
     coefficient's mean pinned so has its shift exp(mu) at 1. For a column with
     one value per alternative, the warning points to projecting the estimated
     constants on it (`vignette("mxl")`) and calls `use_asc = FALSE`, which
@@ -830,7 +884,41 @@ designs of their own, described where they appear.
     factor, or to pin entries of the factor with `lower` and `upper`.
     Random coefficients on columns that are nearly collinear within every
     situation, beyond rounding, leave their covariance free with a warning
-    of the same class `choicer_near_dependence`.
+    of the same class `choicer_near_dependence`. So does a combination of
+    Sigma's entries that the units reveal only by a small weight, beyond the
+    rounding of their differences: binary situations whose differences of
+    `(w1, w2)` are `(1, 0)`, `(0, 1)` and `(1, 2^-26)` reveal `Sigma_11`,
+    `Sigma_22` and `Sigma_11 + 2^-25 Sigma_21 + 2^-52 Sigma_22`; with
+    `(1, 2^-44)`, a weight of 1.1e-13, within the rounding of the
+    differences, the fit stops (with `(1, 2^-43)` it warns). A pinned entry
+    of the factor whose effect on utility is below 1e-7 counts as the zero
+    it amounts to. Where a column's values dwarf its variation within
+    situations, the units' differences read it as they would the column
+    centered within situations, which the model cannot tell from it: a
+    random coefficient on `1e15 + k` is identified, alone or next to others,
+    with the warning about its values. Where such a column is part of a
+    dependence among the spreads (`w1 = 1e15 + x` next to `w2 = x`, say), the
+    fit stops, and the warning says to leave the column out or to compute it
+    again: centered, it can keep its rounding as variation, from which the
+    fit would then read the spreads, with no warning of the dependence. The
+    rounding that the check allows for in a unit's differences grows with
+    the values of all its columns at once, and it can hide directions of
+    Sigma that the units reveal: the fit then stops where the unchecked fit
+    would run. That takes columns whose values exceed their variation within
+    situations many times over, though by less than 2^32 (beyond which the
+    differences read them centered): by about 1e9 with 24 to 40 random
+    coefficients, and 1e8 with 80 to 96, on cross-sections of about 0.4
+    situations of three alternatives per entry of Sigma (panels, and more
+    situations, hold out further); or, next to two columns that nearly
+    depend on each other within situations, by far less: about 1e6 to 1e7
+    for one such column and a dependence to 1e-3 of their variation, sooner
+    as the dependence is closer and such columns more (1e4 for three at
+    1e-4, 1e3 for twenty at 1e-3). Without an outside option, a column
+    computed without the part that its values share within situations (its
+    situation's mean, say) gives the same model and carries no such
+    rounding. With one, where values count as they are, such columns nearly
+    depend on each other through their levels: three of them, 1e6 times
+    their variation, stop a fit of 12 random coefficients (1e8, of 6).
   - **With an outside option, a lone column of zeros stops the fit**: it
     enters no utility, whatever its coefficient's distribution.
   - **What only a log-normal coefficient's shape can identify passes, with a
@@ -852,32 +940,38 @@ designs of their own, described where they appear.
   constants absorb alternative by alternative, along the choice situations
   that link them, whatever their number, and settles a group of alternatives
   that shares no situation with the rest together with the columns, so that
-  the bounds on its constants and on the columns are weighed together.
+  the bounds on its constants and on the columns are weighed together, and
+  alone where no column is free.
   `identification_control = list(max_asc = )` (64) caps the constants for
   which a singular information's message names its flat directions.
 
   A fit the check flags records it in `fit$identification`, with the direction
   each pin removes in `aliases`. None of the coefficients such a direction
-  moves has a value of its own, the pinned one or those that absorb it:
-  `wtp()` and `consumer_surplus()` stop at such a price, `wtp()` is NA for
-  such an attribute, and `elasticities()` and `conditional_tastes()` warn. The
-  choice probabilities of the estimation data do not depend on the pin. Those
-  of new data that break the dependence do, such as a counterfactual that
-  changes a product characteristic whose effect is in the constants and would
-  predict no change: `predict()`, `logsum()` and `consumer_surplus()` warn
-  there, and say how far the data break the dependence. It must hold to the
-  rounding that the check allowed it: a finite difference breaks it, and so
-  do the estimation data stored with fewer digits. Without an outside option the direction also moves all of a
-  situation's utilities by one amount, which the choices do not determine
-  (with `x + age`, `age` times the pin's move): `logsum()` and
-  `consumer_surplus()` warn where `newdata` changes it, since a welfare
-  change from the estimation data then depends on the pin. `blp()` says
-  whose effects its constants include. `diversion_ratios()`, from which a
-  fixed coefficient cancels, do not depend on the pin: for a coefficient
-  that the check pinned at 0 they are their limit as it goes to 0, with a
-  message. For a fixed coefficient that the caller's bounds fix at 0, or that
-  is estimated at 0, a change in the variable moves no shares, and the ratios
-  off the diagonal, 0 / 0, are now NaN, with a warning (class
+  moves has a value of its own, the pinned one or those that absorb it: `wtp()`
+  and `consumer_surplus()` stop at such a price, `wtp()` is NA for such an
+  attribute, and `elasticities()` and `conditional_tastes()` warn. The choice
+  probabilities of the estimation data do not depend on the pin. Those of new
+  data that break the dependence do, such as a counterfactual that changes a
+  product characteristic whose effect is in the constants and would predict no
+  change: `predict()`, `logsum()` and `consumer_surplus()` warn there, and say
+  how far the data break the dependence, each situation's break measured
+  against its own largest values, whichever alternative comes first. It must
+  hold to the rounding that the check allowed it: a finite difference breaks
+  it, and so do the estimation data stored with fewer digits. Without an
+  outside option the direction also moves all of a situation's utilities by one
+  amount, which the choices do not determine (with `x + age`, `age` times the
+  pin's move): `logsum()` and `consumer_surplus()` warn where `newdata` changes
+  it, since a welfare change from the estimation data then depends on the pin,
+  and `consumer_surplus()` also where `newdata`'s weights change that amount's
+  weighted mean, which the mean consumer surplus moves with. New data with
+  another number of situations warn where either data give the amount. The
+  checks read the data in blocks of whole situations and keep a few numbers per
+  pin. `blp()` says whose effects its constants include. `diversion_ratios()`,
+  from which a fixed coefficient cancels, do not depend on the pin: for a
+  coefficient that the check pinned at 0 they are their limit as it goes to 0,
+  with a message. For a fixed coefficient that the caller's bounds fix at 0, or
+  that is estimated at 0, a change in the variable moves no shares, and the
+  ratios off the diagonal, 0 / 0, are now NaN, with a warning (class
   `choicer_undefined_ratios`), where they were 0.
 
   Of the 762 mixed logit fits in the package's tests, the 749 that the check
@@ -895,15 +989,16 @@ designs of their own, described where they appear.
   situations and 0.4 s on a million. When the spread is identified the walk
   stops early (in the package's tests, always within its first 64 units);
   when it is not, it can read every unit, more than once, before the fit
-  stops: 0.4 s a million units of one row and 1.6 to 5 s a million of two to
+  stops: 0.8 s a million units of one row and 3 to 7 s a million of two to
   ten rows, with two or three random coefficients. With 64 random
-  coefficients the check took 0.004 s under a diagonal factor and 4 s under a
-  full one, which has 2,080 parameters. Beyond the design, the fit holds the
-  check's temporaries of a few chunks, which from 2^22 rows it collects as it
-  goes: 0.14 to 0.2 GB with 53 columns at 5 to 40 million rows, and 0.25 to
-  0.28 GB where the walk read all of 6 or 12 million rows. The collections
-  are paced by time, so with other work on the machine these vary (up to
-  0.47 GB).
+  coefficients the check took 0.004 s under a diagonal factor and 4.5 s under
+  a full one, which has 2,080 parameters, holding 0.27 GB at its peak; with
+  96 under a full one (4,656 parameters), 61 to 104 s and 1.5 to 1.75 GB.
+  Beyond the design, the fit holds the check's temporaries of a few chunks,
+  which from 2^22 rows it collects as it goes: 0.13 to 0.21 GB with 53
+  columns at 5 to 40 million rows, and 0.25 to 0.41 GB where the walk read
+  all of 6 or 12 million rows, over several runs of each: the collections
+  are paced by time, so the peaks move from run to run.
 - **Parameters pinned by `lower == upper` are known in the variance, and not
   counted as estimated**, the identification check's and the caller's alike. A
   fit records them in `fit$pinned` and inverts the information of the free

@@ -60,6 +60,47 @@
       "."))
 }
 
+# The orders of W's columns that an argument by position could have been
+# written for, where the preparation moved or exchanged columns: W's own,
+# `w_kept` (positions in random_var_cols), against the kept columns in
+# random_var_cols' order (where some moved to the end of W) and, where
+# columns were dropped in place of others (`swapped`), the columns that its
+# collinearity check alone keeps, in that order. Returns a list: `others`,
+# the orders to compare with W's, each as long as `w_kept`; NULL where an
+# exchange leaves no such order (more columns kept back than exchanged), so
+# that no entry by position reads the same in every order.
+.w_readings <- function(w_kept, w_drop) {
+  others <- list()
+  if (is.unsorted(w_kept)) others <- c(others, list(sort(w_kept)))
+  if (length(w_drop$swapped)) {
+    alone <- sort(c(setdiff(w_kept, w_drop$kept_back), w_drop$swapped))
+    if (length(alone) != length(w_kept)) return(list(others = NULL))
+    others <- c(others, list(alone))
+  }
+  list(others = others)
+}
+
+# What each random-coefficient parameter means under an order of W's
+# columns, as a key: `cols` are the columns (positions in random_var_cols) in
+# that order. Along c(Mu_<column>, L in theta's order): a mean is its
+# column's; under a diagonal factor, L_kk is the k-th column's spread; under
+# a full factor, L_kk is the k-th column's spread given the set of the
+# columns before it, and L_kj (j < k) is the covariance of the k-th and j-th
+# columns given the set of the columns before the j-th, over the j-th's
+# spread given that set. Two orders bind one parameter where they give it
+# one key.
+.w_param_keys <- function(cols, rc_mean, rc_correlation) {
+  K <- length(cols)
+  before <- function(i) paste(sort(cols[seq_len(i - 1L)]), collapse = ",")
+  mu <- if (rc_mean) paste0("m", cols)
+  if (!rc_correlation) return(c(mu, paste0("s", cols)))
+  k <- rep(seq_len(K), seq_len(K))
+  j <- sequence(seq_len(K))
+  set <- vapply(j, before, "")
+  c(mu, ifelse(k == j, paste0("d", cols[k], "|", set),
+               paste0("o", cols[k], "|", cols[j], "|", set)))
+}
+
 # Labels of the random-coefficient covariance block, in the order of its
 # Cholesky parameters: <prefix>_<i><j> over the lower triangle by rows, or
 # the diagonal <prefix>_<k><k> without correlation. "L" names the Cholesky
@@ -1134,45 +1175,96 @@
 #' its standard errors \code{NA} or, where rounding or the draws' simulation
 #' error hides the singular information, finite and of no meaning.
 #' \itemize{
-#'   \item A location dependence: within every choice situation (in every row,
-#'   with an outside option) a column is a combination of other columns (as
-#'   \code{x} and \code{x + age} differ by \code{age}); or a column takes
+#'   \item A location dependence: within every choice situation (in every
+#'   row, with an outside option) a column is a combination of other columns
+#'   (as \code{x} and \code{x + age} differ by \code{age}); or a column takes
 #'   one value per alternative, so that the constants absorb it (it may add
 #'   something that a situation's alternatives have in common, as the
 #'   logarithm of price over income does where each product has one price);
-#'   or a group
-#'   of alternatives shares no choice situation with the rest, directly or
-#'   through others, so that its constants have no common level with theirs.
-#'   Along it the likelihood is exactly flat, whatever the draws, and any
-#'   value of one of its parameters gives the same maximum if the others can
-#'   absorb it. A dependence is exact where rounding can account for it:
-#'   with each column scaled by a power of two to at most 1 in magnitude, the
-#'   combination's differences within every situation are within 64 units of
-#'   the doubles' rounding (\eqn{2^{-52}}{2^-52}) of the values that they come
-#'   from (more with many columns). So is a column alone: \code{1e15 + k},
-#'   for \code{k} from 0 to 3, varies within situations by 3e-15 of its
-#'   values, and is pinned as if it took one value there; centered
-#'   (\code{x - 1e15}), it keeps its variation. One whose differences are
-#'   larger, but
-#'   below 1e-7 of the columns' own variation (\code{x} and \code{x + age +
-#'   1e-9 * z}, say), is a near dependence: the likelihood determines it,
-#'   through that small variation alone. The fit pins nothing for it and
-#'   warns (class \code{choicer_near_dependence}) under \code{"warn"} and
-#'   \code{"stop"} alike: expect large standard errors and a slow fit.
+#'   or a group of alternatives shares no choice situation with the rest,
+#'   directly or through others, so that its constants have no common level
+#'   with theirs. Along it the likelihood is exactly flat, whatever the
+#'   draws, and any value of one of its parameters gives the same maximum if
+#'   the others can absorb it. A dependence is exact where rounding can
+#'   account for it: with each column scaled by a power of two to at most 1
+#'   in magnitude, the combination's differences within situations are within
+#'   64 units of the doubles' rounding (\eqn{2^{-52}}{2^-52}) of the values
+#'   that they come from (more with many columns), each row against the
+#'   largest values of its own situation, whichever alternative comes first,
+#'   in the dependence's own columns (and those of any exact dependence that
+#'   shares a column or a constant with it, as long as each of their
+#'   combinations that leaves out one of those columns holds on the columns
+#'   that it involves), in root mean square over the rows, so that no
+#'   situation's values set another's allowance and no other column hides
+#'   where it breaks; and within half of what its columns themselves vary. A
+#'   column alone that varies within any situation is never exact: \code{1e15
+#'   + k}, for \code{k} from 0 to 3, varies within situations by 3e-15 of its
+#'   values and keeps its coefficient, with a warning (class
+#'   \code{choicer_near_dependence}) that the utility differences carry its
+#'   values' rounding, about 0.2 times what it adds to them; centered
+#'   (\code{x - 1e15}), it carries none. Where the variation is itself
+#'   rounding, as that of a variable constant within situations but computed
+#'   through others (\code{(x + age) - x}), the warning says to leave the
+#'   column out: no value per situation removes it. Next to columns that
+#'   account for its variation it can be part of an exact dependence: \code{w
+#'   = 1e15 + x1 - x2}, next to \code{x1} and \code{x2}, differs from
+#'   \code{x1 - x2} within situations by the rounding of 1e15 alone, and is
+#'   pinned. Where the warning on such a column's values remains (on a
+#'   random coefficient, say), it says to leave the column out or to compute
+#'   it again without its large common part, not to subtract a value per
+#'   situation: that can keep the rounding, as variation, and the dependence
+#'   would then no longer be seen. One whose differences are larger, but
+#'   below 1e-7 of the columns' own variation (\code{x} and \code{x + age + 1e-9 * z}, say), is a near
+#'   dependence: the likelihood determines it, through that small variation
+#'   alone. The fit pins nothing for it and warns (class
+#'   \code{choicer_near_dependence}) under \code{"warn"} and \code{"stop"}
+#'   alike: expect large standard errors and a slow fit.
 #'
 #'   Under \code{"warn"} the fit pins one parameter of an exact dependence at
-#'   0 and warns (class
-#'   \code{choicer_unidentified_specification}), naming what absorbs its
-#'   effect; it reports it as \code{lm()} reports an aliased coefficient:
-#'   estimate 0, standard error \code{NA}, marked \code{"pinned"} by
-#'   \code{summary()}. It pins a random coefficient's mean before a fixed
-#'   coefficient, a fixed coefficient before a constant, and a later column
-#'   before an earlier one. A column with one value per alternative (a
-#'   product characteristic in a cross-section of markets, say) has its mean
-#'   effect in the constants: project the estimated constants on it, with
-#'   instruments if it is endogenous (\code{vignette("mxl")});
-#'   \code{use_asc = FALSE} identifies it only by setting the constants to
-#'   zero, a restriction to test.
+#'   0 and warns (class \code{choicer_unidentified_specification}), naming
+#'   what absorbs its effect; it reports it as \code{lm()} reports an aliased
+#'   coefficient: estimate 0, standard error \code{NA}, marked
+#'   \code{"pinned"} by \code{summary()}. It pins a random coefficient's mean
+#'   before a fixed coefficient, a fixed coefficient before a constant, and a
+#'   later column before an earlier one; but first the fixed coefficient or
+#'   normal coefficient's mean of a column whose values dwarf its variation
+#'   within situations (by a factor above \eqn{2^{32}}{2^32}). The fit
+#'   computes the utilities from the values, so such a column's utilities
+#'   carry the rounding of its values. Pinned at 0, a fixed coefficient takes
+#'   the column out of them, and a normal coefficient's mean takes out all but
+#'   its spread's part, which the unchecked fit has too; a log-normal mean
+#'   leaves the column in, at a shift of 1. The pin of another parameter
+#'   would move that parameter's effect onto the column's coefficient, where
+#'   the rounding can swamp it. The fit takes no pin under which a moved
+#'   effect would carry more than \eqn{2^{-20}}{2^-20} of it in rounding, and
+#'   more than twice what it carried before, nor the pin of a log-normal mean
+#'   whose column would keep more than \eqn{2^{-20}}{2^-20} of its effect in
+#'   rounding. Where every pin of a dependence is refused, the fit stops, as
+#'   where no pin at 0 leaves the maximum where it is (below), and warns on
+#'   such a column's values. It says to leave the column out, or to compute
+#'   it again from its sources without the large part that its values share
+#'   within each situation, and then, where the fit would still stop, to pin
+#'   a parameter by hand, or to drop the bounds where that would leave a pin
+#'   (computed again, a column can be a combination of other covariates at
+#'   its levels too, which \code{prepare_mxl_data()} drops, and its values'
+#'   rounding can have hidden how it differs from them: where the fit still
+#'   stops, its message names any pins that remain); it names every column
+#'   whose rounding would swamp such a pin, in any dependence that the pinned
+#'   parameter enters. It reads off the stored values whether computing the
+#'   columns again would do, so the fit can still stop where it says that
+#'   computing them again would do (as where the columns' sources are
+#'   themselves nearly dependent). Of the pins by hand for the columns as they
+#'   are, it offers those that pass the same tests of rounding: along the
+#'   direction the pin moves where the fit's own pins of the other dependences
+#'   then pass (among the first sets of them it tries), and otherwise in every
+#'   dependence that the pinned parameter enters. With the pin taken, the fit
+#'   checks again, and at such columns' rounding it can find a dependence that
+#'   the pin leaves. A column with one value per alternative (a product
+#'   characteristic in a cross-section of markets, say) has its mean effect in
+#'   the constants: project the estimated constants on it, with instruments if
+#'   it is endogenous (\code{vignette("mxl")}); \code{use_asc = FALSE}
+#'   identifies it only by setting the constants to zero, a restriction to
+#'   test.
 #'
 #'   The others absorb a pin only within their ranges: the bounds in
 #'   \code{lower} and \code{upper}, and the positive numbers for a log-normal
@@ -1182,12 +1274,17 @@
 #'   the same column, their joint effect \eqn{\beta + \exp(\mu)}{beta +
 #'   exp(mu)} takes any value, but only positive ones at \eqn{\beta = 0}{beta
 #'   = 0} and none above 1 at \eqn{\mu = 0}{mu = 0}. So the fit pins a
-#'   parameter whose range has an end before one that can take any value. It
+#'   parameter whose range has an end before one that can take any value
+#'   (after such a column's fixed coefficient or normal mean). It
 #'   lets a parameter with an end absorb a pin only where the pin moves it
 #'   away from that end whatever the estimates, which takes a pin at the
 #'   pinned parameter's own bound of 0. Where no pin at 0 leaves the maximum
 #'   where it is, the fit stops and says how to pin one of the parameters by
-#'   hand.
+#'   hand, and to drop the bounds where that would leave a pin. Whether a pin
+#'   by hand leaves the maximum where it is depends on its value and, where
+#'   the fit stops on several dependences, on the pins taken together: the
+#'   others still absorb it only within their ranges, and pins together can
+#'   move an effect onto a column whose rounding swamps it.
 #'
 #'   A fit with such pins records the directions they remove in
 #'   \code{fit$identification$aliases}. None of the coefficients that one of
@@ -1199,12 +1296,15 @@
 #'   data the dependence may not hold: changing a product characteristic whose
 #'   effect is in the constants then predicts no change, whatever its effect,
 #'   and \code{predict()}, \code{\link{logsum}} and
-#'   \code{consumer_surplus()} warn. Without an outside option the direction
-#'   also moves all of a situation's utilities by one amount (with \code{x +
-#'   age}, \code{age} times the pin's move), which the choices do not
-#'   determine: \code{logsum()} and \code{consumer_surplus()} warn where
-#'   \code{newdata} changes it, since a welfare change from the estimation
-#'   data then depends on the pin.
+#'   \code{consumer_surplus()} warn, measuring each situation's break against
+#'   its own values. Without an outside option the direction also moves all
+#'   of a situation's utilities by one amount (with \code{x + age},
+#'   \code{age} times the pin's move), which the choices do not determine:
+#'   \code{logsum()} and \code{consumer_surplus()} warn where \code{newdata}
+#'   changes it, since a welfare change from the estimation data then depends
+#'   on the pin, and \code{consumer_surplus()} also where \code{newdata}'s
+#'   weights change that amount's weighted mean, which the mean consumer
+#'   surplus moves with.
 #'   \item A spread dependence: a combination of the covariance's entries
 #'   that no unit reveals, such as the correlation of two random coefficients
 #'   whose columns never vary within the same choice situation of a
@@ -1223,7 +1323,44 @@
 #'   \code{lower} and \code{upper}. A pin can also make such a dependence.
 #'   Random coefficients on columns that are nearly collinear within every
 #'   situation, beyond rounding as above, leave their covariance free with a
-#'   warning (class \code{choicer_near_dependence}).
+#'   warning (class \code{choicer_near_dependence}). So does a combination
+#'   of \eqn{\Sigma}{Sigma}'s entries that the units reveal only by a small
+#'   weight, beyond the rounding of their differences: binary situations
+#'   whose differences of \code{(w1, w2)} are \code{(1, 0)}, \code{(0, 1)}
+#'   and \code{(1, e)} reveal \eqn{\Sigma_{11}}{Sigma_11},
+#'   \eqn{\Sigma_{22}}{Sigma_22} and \eqn{\Sigma_{11} + 2e\Sigma_{21} +
+#'   e^2\Sigma_{22}}{Sigma_11 + 2e Sigma_21 + e^2 Sigma_22}: with
+#'   \code{e} at \eqn{2^{-43}}{2^-43} the fit warns, and at
+#'   \eqn{2^{-44}}{2^-44}, a weight \code{2e} of 1.1e-13, within the
+#'   rounding of the differences, it stops. Where a column's values dwarf
+#'   its variation within situations, the units' differences read it as
+#'   they would the column centered within situations, which the model
+#'   cannot tell from it: a random coefficient on \code{1e15 + k} is
+#'   identified, alone or next to others, with the warning above. Where such
+#'   a column is part of a dependence among the spreads (\code{w1 = 1e15 +
+#'   x} next to \code{w2 = x}, say), the fit stops, and the warning says to
+#'   leave the column out or to compute it again: centered, it can keep its
+#'   rounding as variation, from which the fit would then read the spreads,
+#'   with no warning of the dependence. The rounding that the check allows
+#'   for in a unit's differences grows with the values of all its columns
+#'   at once, and it can hide directions of \eqn{\Sigma}{Sigma} that the
+#'   units reveal: the fit then stops where the unchecked fit would run.
+#'   That takes columns whose values exceed their variation within
+#'   situations many times over, though by less than \eqn{2^{32}}{2^32}
+#'   (beyond which the differences read them centered): by about 1e9 with
+#'   24 to 40 random coefficients, and 1e8 with 80 to 96, on cross-sections
+#'   of about 0.4 situations of three alternatives per entry of
+#'   \eqn{\Sigma}{Sigma} (panels, and more situations, hold out further);
+#'   or, next to two columns that nearly depend on each other within
+#'   situations, by far less: about 1e6 to 1e7 for one such column and a
+#'   dependence to 1e-3 of their variation, sooner as the dependence is
+#'   closer and such columns more (1e4 for three at 1e-4, 1e3 for twenty at
+#'   1e-3). Without an outside option, a column computed without the part
+#'   that its values share within situations (its situation's mean, say)
+#'   gives the same model and carries no such rounding. With one, where
+#'   values count as they are, such columns nearly depend on each other
+#'   through their levels: three of them, 1e6 times their variation, stop a
+#'   fit of 12 random coefficients (1e8, of 6).
 #'   With a diagonal entry of a full factor pinned so low that its coefficient
 #'   has no spread of its own (an effect on utility below about 1e-7), the
 #'   entries below it only add to the variances that their own rows already
@@ -1261,9 +1398,9 @@
 #' that is identified reads few. One whose spread they do not identify can
 #' read them all, at two values of the parameters and for the changes it
 #' tries, before it stops: at one thread, with two or three random
-#' coefficients, 0.4 seconds a million units of one row (a cross-section's
-#' situations with one inside alternative and an outside option, say) and 1.6
-#' to 5 seconds a million units of two to ten rows.
+#' coefficients, 0.8 seconds a million units of one row (a cross-section's
+#' situations with one inside alternative and an outside option, say) and 3
+#' to 7 seconds a million units of two to ten rows.
 #' @returns A \code{choicer_mxl} object (inherits from \code{choicer_fit}).
 #'   Standard S3 methods available: \code{summary()}, \code{coef()},
 #'   \code{vcov()}, \code{logLik()}, \code{AIC()}, \code{BIC()},
@@ -1703,10 +1840,11 @@ run_mxlogit <- function(
   # variances add up, W does not have the columns that its collinearity check
   # alone would keep. By position, an entry for a log-normal coefficient, or a
   # bound (below), could then mean another column than the one it binds: an
-  # error, where the two readings differ.
+  # error, where the readings differ (.w_readings()), position by position.
   w_moved <- is.unsorted(w_kept)
   w_swapped <- length(w_drop$swapped) > 0L
   w_text <- if (!is.null(w_drop)) .kept_columns_text(rv_cols, w_drop)
+  w_read <- if (w_moved || w_swapped) .w_readings(w_kept, w_drop)
   if (!is.null(w_drop) && length(rc_dist) == length(rv_cols)) {
     if (length(w_drop$collinear) > 0L) {
       stop("`rc_dist` has an entry for each column of `random_var_cols`, but ",
@@ -1726,7 +1864,15 @@ run_mxlogit <- function(
     rc_dist <- rc_dist[w_kept]
   } else if (length(rc_dist) == K_w && (w_moved || w_swapped)) {
     logn <- rc_dist %in% 1L
-    if (if (w_swapped) any(logn) else any(logn[rank(w_kept)] != logn)) {
+    # under each reading the entry at position k is the distribution of its
+    # k-th column: a column of two readings takes one distribution in both,
+    # one of a single reading is normal
+    differs <- function(cols) {
+      at <- match(cols, w_kept)
+      both <- !is.na(at)
+      any(logn[both] != logn[at[both]]) || any(logn[!both]) || any(logn[!w_kept %in% cols])
+    }
+    if (if (is.null(w_read$others)) any(logn) else any(vapply(w_read$others, differs, NA))) {
       stop("`rc_dist` with one entry per column kept is ambiguous: ", w_text$what,
            ", so the columns kept are ", paste(rv_cols[w_kept], collapse = ", "),
            ", in this order. ", w_text$fix, call. = FALSE)
@@ -1808,37 +1954,30 @@ run_mxlogit <- function(
   lower <- .normalize_bound(lower, param_names, -Inf, "lower")
   upper <- .normalize_bound(upper, param_names,  Inf, "upper")
   if (w_moved || w_swapped) {
-    # clear: where the columns changed, no bound; where they moved, the same
-    # bounds in W's order as in the caller's. W's k-th column is the r[k]-th
-    # of random_var_cols' kept, so an entry per column reads the same where
-    # b[r] is b. Under a full factor, row k's entry on column j depends on the
-    # first j columns, in their order, and its diagonal on the set of the
-    # columns before row k. So the rows of the m leading columns that keep
-    # their places are the same in both orders; a later row's entries on
-    # these m columns are too, in W's row k and the caller's row r[k], and
-    # read the same where the bounds there are the same; its diagonal is
-    # where the columns before it are the same set in both orders; any other
-    # entry means another thing in each order, and takes no bound.
-    r <- rank(w_kept)
-    diag_at <- .mxl_diag_idx(param_map, K_w, rc_correlation)
-    same <- function(b, i) !length(i) || all(b[i] == b[i][r])
-    clear <- function(b) {
-      if (w_swapped) return(all(is.infinite(b[c(param_map$mu, param_map$sigma)])))
-      if (!same(b, param_map$mu)) return(FALSE)
-      if (!rc_correlation) return(same(b, diag_at))
-      at <- function(i, j) param_map$sigma[i * (i - 1L) / 2L + j]
-      m <- match(FALSE, r == seq_along(r), nomatch = length(r) + 1L) - 1L
-      for (k in seq_len(K_w)[seq_len(K_w) > m]) {
-        lead <- seq_len(m)
-        others <- setdiff(seq_len(k - 1L), lead)
-        if (!(r[k] == k && all(r[seq_len(k - 1L)] < k))) others <- c(others, k)
-        if (!all(b[at(k, lead)] == b[at(r[k], lead)]) || !all(is.infinite(b[at(k, others)]))) {
-          return(FALSE)
-        }
-      }
-      TRUE
+    # clear: each reading of the columns (.w_readings()) puts the bounds on
+    # the same parameters, by what each one means (.w_param_keys()): a
+    # column's mean and, under a diagonal factor, its spread; under a full
+    # factor, row k's entry on column j < k, the covariance of the k-th and
+    # j-th columns given the set of those before the j-th over the latter's
+    # spread given that set, and row k's diagonal, the k-th column's spread
+    # given the set of those before it. A bound on a parameter of one
+    # reading only means another thing in the other, or nothing.
+    ent <- c(param_map$mu, param_map$sigma)
+    keys <- function(cols) .w_param_keys(cols, rc_mean, rc_correlation)
+    clear <- function(b, default) {
+      on <- b[ent] != default
+      if (is.null(w_read$others)) return(!any(on))
+      v <- b[ent][on]
+      k1 <- keys(w_kept)[on]
+      all(vapply(w_read$others, function(cols) {
+        k2 <- keys(cols)[on]
+        setequal(k1, k2) && all(v[match(k1, k2)] == v)
+      }, NA))
     }
-    if (!all(vapply(list(lower = lower, upper = upper)[by_position], clear, NA))) {
+    defaults <- c(lower = -Inf, upper = Inf)
+    if (!all(vapply(by_position, function(s) {
+      clear(list(lower = lower, upper = upper)[[s]], defaults[[s]])
+    }, NA))) {
       stop("Unnamed `lower` and `upper` are ambiguous: ", w_text$what, ", so the ",
            "random coefficients they bind are those on ",
            paste(rv_cols[w_kept], collapse = ", "), ", in this order. ",

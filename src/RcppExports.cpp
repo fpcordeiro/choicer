@@ -257,6 +257,25 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// ident_add_outer
+void ident_add_outer(SEXP G, Rcpp::NumericMatrix Y);
+RcppExport SEXP _choicer_ident_add_outer(SEXP GSEXP, SEXP YSEXP) {
+BEGIN_RCPP
+    Rcpp::traits::input_parameter< SEXP >::type G(GSEXP);
+    Rcpp::traits::input_parameter< Rcpp::NumericMatrix >::type Y(YSEXP);
+    ident_add_outer(G, Y);
+    return R_NilValue;
+END_RCPP
+}
+// ident_fill_upper
+void ident_fill_upper(SEXP G);
+RcppExport SEXP _choicer_ident_fill_upper(SEXP GSEXP) {
+BEGIN_RCPP
+    Rcpp::traits::input_parameter< SEXP >::type G(GSEXP);
+    ident_fill_upper(G);
+    return R_NilValue;
+END_RCPP
+}
 // test_softmax_n
 Rcpp::List test_softmax_n(const arma::vec& v);
 RcppExport SEXP _choicer_test_softmax_n(SEXP vSEXP) {
@@ -1488,6 +1507,8 @@ static const R_CallMethodDef CallEntries[] = {
     {"_choicer_hb_test_panel_offsets", (DL_FUNC) &_choicer_hb_test_panel_offsets, 1},
     {"_choicer_hmnl_gibbs", (DL_FUNC) &_choicer_hmnl_gibbs, 26},
     {"_choicer_hmnp_gibbs", (DL_FUNC) &_choicer_hmnp_gibbs, 24},
+    {"_choicer_ident_add_outer", (DL_FUNC) &_choicer_ident_add_outer, 2},
+    {"_choicer_ident_fill_upper", (DL_FUNC) &_choicer_ident_fill_upper, 1},
     {"_choicer_test_softmax_n", (DL_FUNC) &_choicer_test_softmax_n, 1},
     {"_choicer_test_nl_individual_probs", (DL_FUNC) &_choicer_test_nl_individual_probs, 4},
     {"_choicer_test_nl_individual_probs_offered", (DL_FUNC) &_choicer_test_nl_individual_probs_offered, 4},
