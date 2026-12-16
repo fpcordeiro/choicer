@@ -276,6 +276,34 @@ BEGIN_RCPP
     return R_NilValue;
 END_RCPP
 }
+// ident_certify_pass
+Rcpp::List ident_certify_pass(Rcpp::NumericMatrix X, Rcpp::NumericMatrix W, bool w_by_alt, Rcpp::IntegerVector alt, SEXP M, Rcpp::IntegerVector dir, Rcpp::IntegerVector src, Rcpp::IntegerVector col, Rcpp::NumericVector coef, Rcpp::IntegerVector unit, Rcpp::IntegerVector fix, Rcpp::IntegerVector node, int n_nodes, bool outside, Rcpp::NumericVector tol, Rcpp::NumericMatrix prop, Rcpp::NumericMatrix zero, double budget, double cap);
+RcppExport SEXP _choicer_ident_certify_pass(SEXP XSEXP, SEXP WSEXP, SEXP w_by_altSEXP, SEXP altSEXP, SEXP MSEXP, SEXP dirSEXP, SEXP srcSEXP, SEXP colSEXP, SEXP coefSEXP, SEXP unitSEXP, SEXP fixSEXP, SEXP nodeSEXP, SEXP n_nodesSEXP, SEXP outsideSEXP, SEXP tolSEXP, SEXP propSEXP, SEXP zeroSEXP, SEXP budgetSEXP, SEXP capSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::traits::input_parameter< Rcpp::NumericMatrix >::type X(XSEXP);
+    Rcpp::traits::input_parameter< Rcpp::NumericMatrix >::type W(WSEXP);
+    Rcpp::traits::input_parameter< bool >::type w_by_alt(w_by_altSEXP);
+    Rcpp::traits::input_parameter< Rcpp::IntegerVector >::type alt(altSEXP);
+    Rcpp::traits::input_parameter< SEXP >::type M(MSEXP);
+    Rcpp::traits::input_parameter< Rcpp::IntegerVector >::type dir(dirSEXP);
+    Rcpp::traits::input_parameter< Rcpp::IntegerVector >::type src(srcSEXP);
+    Rcpp::traits::input_parameter< Rcpp::IntegerVector >::type col(colSEXP);
+    Rcpp::traits::input_parameter< Rcpp::NumericVector >::type coef(coefSEXP);
+    Rcpp::traits::input_parameter< Rcpp::IntegerVector >::type unit(unitSEXP);
+    Rcpp::traits::input_parameter< Rcpp::IntegerVector >::type fix(fixSEXP);
+    Rcpp::traits::input_parameter< Rcpp::IntegerVector >::type node(nodeSEXP);
+    Rcpp::traits::input_parameter< int >::type n_nodes(n_nodesSEXP);
+    Rcpp::traits::input_parameter< bool >::type outside(outsideSEXP);
+    Rcpp::traits::input_parameter< Rcpp::NumericVector >::type tol(tolSEXP);
+    Rcpp::traits::input_parameter< Rcpp::NumericMatrix >::type prop(propSEXP);
+    Rcpp::traits::input_parameter< Rcpp::NumericMatrix >::type zero(zeroSEXP);
+    Rcpp::traits::input_parameter< double >::type budget(budgetSEXP);
+    Rcpp::traits::input_parameter< double >::type cap(capSEXP);
+    rcpp_result_gen = Rcpp::wrap(ident_certify_pass(X, W, w_by_alt, alt, M, dir, src, col, coef, unit, fix, node, n_nodes, outside, tol, prop, zero, budget, cap));
+    return rcpp_result_gen;
+END_RCPP
+}
 // test_softmax_n
 Rcpp::List test_softmax_n(const arma::vec& v);
 RcppExport SEXP _choicer_test_softmax_n(SEXP vSEXP) {
@@ -1509,6 +1537,7 @@ static const R_CallMethodDef CallEntries[] = {
     {"_choicer_hmnp_gibbs", (DL_FUNC) &_choicer_hmnp_gibbs, 24},
     {"_choicer_ident_add_outer", (DL_FUNC) &_choicer_ident_add_outer, 2},
     {"_choicer_ident_fill_upper", (DL_FUNC) &_choicer_ident_fill_upper, 1},
+    {"_choicer_ident_certify_pass", (DL_FUNC) &_choicer_ident_certify_pass, 19},
     {"_choicer_test_softmax_n", (DL_FUNC) &_choicer_test_softmax_n, 1},
     {"_choicer_test_nl_individual_probs", (DL_FUNC) &_choicer_test_nl_individual_probs, 4},
     {"_choicer_test_nl_individual_probs_offered", (DL_FUNC) &_choicer_test_nl_individual_probs_offered, 4},
