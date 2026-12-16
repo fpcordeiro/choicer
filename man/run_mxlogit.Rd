@@ -938,7 +938,46 @@ shares a column or a constant with it, as long as each of their
 combinations that leaves out one of those columns holds on the columns
 that it involves), in root mean square over the rows, so that no
 situation's values set another's allowance and no other column hides
-where it breaks; and within half of what its columns themselves vary. A
+where it breaks; and within half of what its columns themselves vary.
+Before it is pinned, every row must hold it too, on its own: the
+combination of the row, less that of the row of its situation whose
+terms are smallest (with an outside option, alone) and less the two
+alternatives' levels (any levels that the constants could take, the same
+for every row), within those 64 units of the two rows' terms, each the
+column's value times its coefficient in the dependence, so that no
+other row's values hide where it breaks: not a large level common to
+one column, nor one situation's large values, nor one alternative's; and
+its constants (\code{fit$identification$aliases}) are levels that every
+row keeps so, up to the constants' own rounding, not those of the rows
+that first link the alternatives.
+The coefficients come from the pooled rows, accurate to the rounding of
+their largest values: where the rows break a dependence, its coefficients
+but the pinned parameter's are refitted on the rows themselves (a step of
+least squares, each row weighted by its own rounding, twice at most) and
+the rows read again. Where the dependence that the rows keep moves another
+pinned parameter, or the pin's tests read it otherwise than the one the pin
+was chosen for (it moves a bounded constant that the other did not, say),
+the fit pins nothing for it, as without the check: its information matrix
+is singular along it, and as the rows keep it, the fit does not warn of a
+near dependence for it. The rows' reading keeps
+up to \eqn{2^{20}}{2^20} pairs of alternatives per dependence and takes up
+to 2e8 steps to find its levels; past either it has no verdict, and the fit
+pins nothing for that dependence and warns that the check could not decide
+(class \code{choicer_near_dependence}). The levels are found in
+double-double sums, about 106 bits: where alternatives are linked by rows
+whose terms span more than about \eqn{2^{100}}{2^100} (a column whose
+values span 30 orders of magnitude across situations), the smallest rows'
+breaks can be lost in the sums, and a dependence that only they break can
+pass. A row whose values are themselves the
+rounding of others breaks a dependence so (\code{(x + 1) - 1} is 0
+beside \code{x = 1e-17}) where the constants cannot take the difference,
+as without them; the fit then pins nothing and warns of a near
+dependence, as below. A dependence that needs a column whose part in it
+is below the pooled rows' rounding (a coefficient \eqn{2^{-48}}{2^-48}
+of the others', or a column whose variation one situation's large
+values dwarf) is not found: the fit pins nothing for it, as without the
+check (it may warn of a near dependence among the other columns), and
+its information matrix is singular, with the flat directions named. A
 column alone that varies within any situation is never exact: \code{1e15
   + k}, for \code{k} from 0 to 3, varies within situations by 3e-15 of its
 values and keeps its coefficient, with a warning (class
@@ -957,7 +996,8 @@ it again without its large common part, not to subtract a value per
 situation: that can keep the rounding, as variation, and the dependence
 would then no longer be seen. One whose differences are larger, but
 below 1e-7 of the columns' own variation (\code{x} and \code{x + age + 1e-9 * z}, say), is a near
-dependence: the likelihood determines it, through that small variation
+dependence: unless other columns account for that small variation (the
+limit above), the likelihood determines it through that variation
 alone. The fit pins nothing for it and warns (class
 \code{choicer_near_dependence}) under \code{"warn"} and \code{"stop"}
 alike: expect large standard errors and a slow fit.
@@ -1038,15 +1078,18 @@ probabilities do not depend on the pin in the estimation data. In other
 data the dependence may not hold: changing a product characteristic whose
 effect is in the constants then predicts no change, whatever its effect,
 and \code{predict()}, \code{\link{logsum}} and
-\code{consumer_surplus()} warn, measuring each situation's break against
-its own values. Without an outside option the direction also moves all
+\code{consumer_surplus()} warn, measuring each pair of rows' break
+against the values that the two combine (the largest over a situation's
+pairs), so that no other row's values hide it; the constants' levels
+are allowed their rounding. Without an outside option the direction also moves all
 of a situation's utilities by one amount (with \code{x + age},
 \code{age} times the pin's move), which the choices do not determine:
 \code{logsum()} and \code{consumer_surplus()} warn where \code{newdata}
 changes it, since a welfare change from the estimation data then depends
 on the pin, and \code{consumer_surplus()} also where \code{newdata}'s
 weights change that amount's weighted mean, which the mean consumer
-surplus moves with.
+surplus moves with (each situation's amount read on its row of the
+smallest terms).
 \item A spread dependence: a combination of the covariance's entries
 that no unit reveals, such as the correlation of two random coefficients
 whose columns never vary within the same choice situation of a

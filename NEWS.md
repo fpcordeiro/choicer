@@ -788,14 +788,49 @@ designs of their own, described where they appear.
     likelihood is exactly flat, whatever the draws. It counts as exact where
     rounding can account for it: with each column scaled by a power of two to at
     most 1, the combination's differences within situations are within 64 units
-    of 2^-52 of the values that they come from, each row against the largest
+    of 2^-52 of the values that they come from (more with many columns), each
+    row against the largest
     values of its own situation, whichever alternative comes first, in the
     dependence's own columns (and those of any exact dependence that shares a
     column or a constant with it, as long as each of their combinations that
     leaves out one of those columns holds on the columns that it involves), in
     root mean square over the rows, so that no situation's values set another's
     allowance and no other column hides where it breaks; and within half of what
-    its columns themselves vary. A column alone that varies within any situation
+    its columns themselves vary. Before it is pinned, every row must hold it on
+    its own: the row's combination, less that of its situation's row with the
+    smallest terms and less the two alternatives' levels (any that the constants
+    could take), within those 64 units of the two rows' terms, each a column's
+    value times its coefficient, so that no large level of one column, no
+    situation's large values and no alternative's hide where it breaks; its
+    constants in `fit$identification$aliases` are levels that every row keeps
+    so, up to the constants' own rounding, not those of the rows that first link
+    the alternatives. The coefficients come from the pooled rows, accurate to
+    the rounding of their largest values: where the rows break a dependence, its
+    coefficients but the pinned parameter's are refitted on the rows themselves
+    (a step of least squares, each row weighted by its own rounding, twice at
+    most) and the rows read again. Where the dependence that the rows keep moves
+    another pinned parameter, or the pin's tests read it otherwise than the one
+    the pin was chosen for (it moves a bounded constant that the other did not,
+    say), the fit pins nothing for it, as without the check: its information
+    matrix is singular along it, and as the rows keep it, the fit does not warn
+    of a near dependence for it. The rows' reading keeps up to 2^20 pairs of
+    alternatives per dependence and takes up to 2e8 steps to find its levels;
+    past either it has no verdict, and the fit pins nothing for that dependence
+    and warns that the check could not decide (class `choicer_near_dependence`).
+    The levels are found in double-double sums, about 106 bits: where
+    alternatives are linked by rows whose terms span more than about 2^100 (a
+    column whose values span 30 orders of magnitude across situations), the
+    smallest rows' breaks can be lost in the sums, and a dependence that only
+    they break can pass. A row whose values are the rounding of others
+    (`(x + 1) - 1` beside `x = 1e-17`) breaks a dependence so where the
+    constants cannot take the difference, as without them: the fit pins nothing
+    and warns of a near dependence. A dependence that needs a column whose part
+    in it is below the pooled rows' rounding (a coefficient 2^-48 of the
+    others', or a column whose variation one situation's large values dwarf) is
+    not found: the fit pins nothing for it, as without the check (it may warn of
+    a near dependence among the other columns), and its information matrix is
+    singular, with the flat directions named. A column alone that varies within
+    any situation
     is never exact: `1e15 + k`, for `k` from 0 to 3, varies within situations by
     3e-15 of its values and keeps its coefficient, with a warning (class
     `choicer_near_dependence`) that the utility differences carry its values'
@@ -812,7 +847,8 @@ designs of their own, described where they appear.
     the rounding, as variation, and the dependence would then no longer be
     seen. One
     whose differences are larger, but below 1e-7 of the columns' own variation,
-    is a near dependence, which the likelihood determines through that small
+    is a near dependence, which, unless other columns account for that small
+    variation (the limit above), the likelihood determines through that
     variation alone: the fit pins nothing for it and warns (class
     `choicer_near_dependence`), under `"warn"` and `"stop"` alike. The fit sets
     one of an exact dependence's parameters to 0 and warns (class
@@ -954,16 +990,21 @@ designs of their own, described where they appear.
   data that break the dependence do, such as a counterfactual that changes a
   product characteristic whose effect is in the constants and would predict no
   change: `predict()`, `logsum()` and `consumer_surplus()` warn there, and say
-  how far the data break the dependence, each situation's break measured
-  against its own largest values, whichever alternative comes first. It must
-  hold to the rounding that the check allowed it: a finite difference breaks
-  it, and so do the estimation data stored with fewer digits. Without an
+  how far the data break the dependence, each pair of rows' break measured
+  against the values that the two combine (the largest over a situation's
+  pairs), so that no other row's large values hide it, whichever alternative
+  comes first; the constants' levels are allowed their rounding. It must
+  hold to four times the rounding that the check allowed it, of the values
+  that two rows combine, however large (a level common to the two, such as a
+  timestamp in milliseconds, hides no break): a finite difference breaks it,
+  and so do the estimation data stored with fewer digits. Without an
   outside option the direction also moves all of a situation's utilities by one
   amount, which the choices do not determine (with `x + age`, `age` times the
   pin's move): `logsum()` and `consumer_surplus()` warn where `newdata` changes
   it, since a welfare change from the estimation data then depends on the pin,
   and `consumer_surplus()` also where `newdata`'s weights change that amount's
-  weighted mean, which the mean consumer surplus moves with. New data with
+  weighted mean, which the mean consumer surplus moves with (each situation's
+  amount read on its row of the smallest terms). New data with
   another number of situations warn where either data give the amount. The
   checks read the data in blocks of whole situations and keep a few numbers per
   pin. `blp()` says whose effects its constants include. `diversion_ratios()`,
@@ -980,25 +1021,27 @@ designs of their own, described where they appear.
   preparation and fit that both versions ran; the check flagged four fits, all
   in tests of unidentified models.
 
-  The check costs less than the preparation: at one thread, 0.4 s for a
-  cross-section of a million choice situations of five alternatives (three
-  fixed and two random coefficients, four constants), whose preparation took
-  0.7 to 0.8 s, and 0.2 s for a panel of 200,000 decision makers with five
-  situations each, whose preparation took 1.2 s, with a diagonal Cholesky
-  factor or a full one. With 499 constants it took 0.05 s on 100,000
-  situations and 0.4 s on a million. When the spread is identified the walk
-  stops early (in the package's tests, always within its first 64 units);
-  when it is not, it can read every unit, more than once, before the fit
-  stops: 0.8 s a million units of one row and 3 to 7 s a million of two to
-  ten rows, with two or three random coefficients. With 64 random
-  coefficients the check took 0.004 s under a diagonal factor and 4.5 s under
-  a full one, which has 2,080 parameters, holding 0.27 GB at its peak; with
-  96 under a full one (4,656 parameters), 61 to 104 s and 1.5 to 1.75 GB.
-  Beyond the design, the fit holds the check's temporaries of a few chunks,
-  which from 2^22 rows it collects as it goes: 0.13 to 0.21 GB with 53
-  columns at 5 to 40 million rows, and 0.25 to 0.41 GB where the walk read
-  all of 6 or 12 million rows, over several runs of each: the collections
-  are paced by time, so the peaks move from run to run.
+  Where nothing is pinned, the check costs less than the preparation: at one
+  thread, 0.4 s for a cross-section of a million choice situations of five
+  alternatives (three fixed and two random coefficients, four constants), whose
+  preparation took 0.7 to 0.8 s, and 0.2 s for a panel of 200,000 decision
+  makers with five situations each, whose preparation took 1.2 s, with a
+  diagonal Cholesky factor or a full one. With 499 constants it took 0.05 s on
+  100,000 situations and 0.4 s on a million. Where it pins one or two
+  dependences it costs more: 2.7 to 3.5 s on the million situations, about
+  0.2 s of it for each pin to read its dependence on the rows. When the spread
+  is identified the walk stops early (in the package's tests, always within its
+  first 64 units); when it is not, it can read every unit, more than once,
+  before the fit stops: 0.8 s a million units of one row and 3 to 7 s a million
+  of two to ten rows, with two or three random coefficients. With 64 random
+  coefficients the check took 0.004 s under a diagonal factor and 4.5 s under a
+  full one, which has 2,080 parameters, holding 0.27 GB at its peak; with 96
+  under a full one (4,656 parameters), 61 to 104 s and 1.5 to 1.75 GB. Beyond
+  the design, the fit holds the check's temporaries of a few chunks, which from
+  2^22 rows it collects as it goes: 0.13 to 0.21 GB with 53 columns at 5 to 40
+  million rows, and 0.25 to 0.41 GB where the walk read all of 6 or 12 million
+  rows, over several runs of each: the collections are paced by time, so the
+  peaks move from run to run.
 - **Parameters pinned by `lower == upper` are known in the variance, and not
   counted as estimated**, the identification check's and the caller's alike. A
   fit records them in `fit$pinned` and inverts the information of the free

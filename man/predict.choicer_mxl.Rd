@@ -39,8 +39,10 @@ from others (see \code{identification} in \code{\link[=run_mxlogit]{run_mxlogit(
 the dependence, such as a new value for a product characteristic whose
 effect is in the constants, give predictions that depend on the pin, with
 a warning that says how far they break it. The dependence must hold to
-the rounding that the check allowed it: a finite difference (a step of
-1e-6 in one alternative's value) breaks it, and so do the estimation
+four times the rounding that the check allowed it, of the values that two
+rows combine, however large (a level common to the two, such as a
+timestamp in milliseconds, hides no break): a finite difference (a step
+of 1e-6 in one alternative's value) breaks it, and so do the estimation
 data stored with fewer digits, by their rounding.}
 
 \item{weights}{Optional numeric vector with one weight per choice situation,

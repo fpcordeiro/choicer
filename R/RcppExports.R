@@ -392,6 +392,71 @@ hmnp_gibbs <- function(X, Z, M, choice_pos, include_outside_option, alt_of_row, 
     invisible(.Call(`_choicer_ident_fill_upper`, G))
 }
 
+#' Whether the estimation data keep location dependences, row by row
+#'
+#' For each direction, a combination of the design's columns (each term its
+#' coefficient times its column over a power of two), every choice
+#' situation's rows are compared with its row whose terms are smallest, the
+#' first of equals (with an outside option, each row alone, the outside
+#' option's level being 0): the difference of the two rows' combinations,
+#' less the difference of their alternatives' levels, must be within `tol`
+#' times the sum of the two rows' terms' magnitudes. The alternatives of
+#' node 0 have their levels fixed at 0; the others' are free. Each pair of
+#' nodes keeps the intersection of its rows' intervals, and some levels must
+#' satisfy them all (shortest paths on the difference constraints), so that
+#' no pair's allowance passes to another's through a link. The searches run
+#' on costs reduced by potentials from a spanning forest of the narrowest
+#' pairs, so that a cycle's rounding is that of its own pairs, however large
+#' its nodes' levels, and a chain of alternatives settles in one sweep,
+#' whatever its order.
+#'
+#' The coefficients come from a factor of the pooled rows, accurate to the
+#' doubles' rounding of the largest, not of each: a small one can be off by
+#' more than its terms' rounding. Where the rows break a direction, its
+#' coefficients but `fix`'s are refitted (one step of least squares on the
+#' rows' moments, centered within each pair of nodes, their terms taken less
+#' those of the pair's anchor, its first row or a row that outweighs the
+#' others past the doubles' precision, and their combinations summed in
+#' double-double, each row weighted by the inverse square of its allowance,
+#' to a power of two, so that a row counts by its break relative to its own
+#' terms) and the rows read again, twice at most; the refit is skipped where
+#' no coefficients near these could pass (the rows' weighted sum of squares
+#' at the refit, as the moments give it, above four times their allowances'
+#' and 2^-20 of the start's).
+#'
+#' Where the proposed levels `prop` do not hold, levels that do are
+#' returned: each node's at the middle of its range, given node 0's, or at
+#' `zero` for the nodes whose ranges hold it, where they all can be there at
+#' once.
+#' @param X,W The design's matrices; `W` has a row per alternative where
+#'   `w_by_alt`.
+#' @param alt The rows' alternatives (from 1).
+#' @param M The situations' rows.
+#' @param dir,src,col,coef,unit The terms, grouped by direction (from 0):
+#'   their matrix (0 for `X`, 1 for `W`), column (from 0), coefficient and
+#'   power of two.
+#' @param fix Per direction, its term (from 0) whose coefficient a refit
+#'   keeps, -1 for no refit.
+#' @param node Each alternative's node (0 for a fixed level).
+#' @param n_nodes The number of nodes.
+#' @param outside Whether the model has an outside option.
+#' @param tol Each direction's allowed rounding, relative to the rows' terms.
+#' @param prop,zero Matrices, a row per node and a column per direction: the
+#'   proposed levels, and those at which a node's constant would not move.
+#' @param budget The most arcs that the levels' searches scan, per
+#'   direction.
+#' @param cap The most pairs of nodes that a direction keeps: past it, no
+#'   verdict.
+#' @returns List: `status` (integer, per direction: 1 kept, 0 broken, NA
+#'   not settled or past `cap`), `level` (a row per node and a column per
+#'   direction: levels that the rows keep, all NA where `prop`'s do or none
+#'   are found) and `coef` (the terms' coefficients, refitted where a
+#'   direction was).
+#' @noRd
+.ident_certify_pass <- function(X, W, w_by_alt, alt, M, dir, src, col, coef, unit, fix, node, n_nodes, outside, tol, prop, zero, budget, cap) {
+    .Call(`_choicer_ident_certify_pass`, X, W, w_by_alt, alt, M, dir, src, col, coef, unit, fix, node, n_nodes, outside, tol, prop, zero, budget, cap)
+}
+
 #' stable_softmax_n(), log_sum_exp_n() and max_shifted_lse_n() next to
 #' stable_softmax(), logSumExp() and the Armadillo expression of the mixed
 #' logit log-sum, for a bitwise comparison in tests
