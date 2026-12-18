@@ -428,6 +428,12 @@ hmnp_gibbs <- function(X, Z, M, choice_pos, include_outside_option, alt_of_row, 
 #' returned: each node's at the middle of its range, given node 0's, or at
 #' `zero` for the nodes whose ranges hold it, where they all can be there at
 #' once.
+#'
+#' A direction can hold some nodes' levels at `zero` (`hold`: the constants
+#' that are other pins' pivots, at no move): each is fixed as node 0's is,
+#' its pair with node 0 an interval of no width that the rows must keep, and
+#' a refit takes the rows of a pair of fixed levels less their known
+#' difference, not centered.
 #' @param X,W The design's matrices; `W` has a row per alternative where
 #'   `w_by_alt`.
 #' @param alt The rows' alternatives (from 1).
@@ -443,6 +449,8 @@ hmnp_gibbs <- function(X, Z, M, choice_pos, include_outside_option, alt_of_row, 
 #' @param tol Each direction's allowed rounding, relative to the rows' terms.
 #' @param prop,zero Matrices, a row per node and a column per direction: the
 #'   proposed levels, and those at which a node's constant would not move.
+#' @param hold A logical matrix of the same shape: the levels held at
+#'   `zero` (node 0's row is moot).
 #' @param budget The most arcs that the levels' searches scan, per
 #'   direction.
 #' @param cap The most pairs of nodes that a direction keeps: past it, no
@@ -453,8 +461,8 @@ hmnp_gibbs <- function(X, Z, M, choice_pos, include_outside_option, alt_of_row, 
 #'   are found) and `coef` (the terms' coefficients, refitted where a
 #'   direction was).
 #' @noRd
-.ident_certify_pass <- function(X, W, w_by_alt, alt, M, dir, src, col, coef, unit, fix, node, n_nodes, outside, tol, prop, zero, budget, cap) {
-    .Call(`_choicer_ident_certify_pass`, X, W, w_by_alt, alt, M, dir, src, col, coef, unit, fix, node, n_nodes, outside, tol, prop, zero, budget, cap)
+.ident_certify_pass <- function(X, W, w_by_alt, alt, M, dir, src, col, coef, unit, fix, node, n_nodes, outside, tol, prop, zero, hold, budget, cap) {
+    .Call(`_choicer_ident_certify_pass`, X, W, w_by_alt, alt, M, dir, src, col, coef, unit, fix, node, n_nodes, outside, tol, prop, zero, hold, budget, cap)
 }
 
 #' stable_softmax_n(), log_sum_exp_n() and max_shifted_lse_n() next to

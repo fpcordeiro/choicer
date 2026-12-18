@@ -1207,21 +1207,62 @@
 #'   one column, nor one situation's large values, nor one alternative's; and
 #'   its constants (\code{fit$identification$aliases}) are levels that every
 #'   row keeps so, up to the constants' own rounding, not those of the rows
-#'   that first link the alternatives.
+#'   that first link the alternatives. Variation within that allowance counts
+#'   as rounding, whatever its source: columns whose values near 1e15 vary by
+#'   tens of units in their last place can show a dependence that the sources
+#'   of their values do not have, which the fit treats as exact.
 #'   The coefficients come from the pooled rows, accurate to the rounding of
 #'   their largest values: where the rows break a dependence, its coefficients
 #'   but the pinned parameter's are refitted on the rows themselves (a step of
 #'   least squares, each row weighted by its own rounding, twice at most) and
 #'   the rows read again. Where the dependence that the rows keep moves another
-#'   pinned parameter, or the pin's tests read it otherwise than the one the pin
-#'   was chosen for (it moves a bounded constant that the other did not, say),
-#'   the fit pins nothing for it, as without the check: its information matrix
-#'   is singular along it, and as the rows keep it, the fit does not warn of a
-#'   near dependence for it. The rows' reading keeps
-#'   up to \eqn{2^{20}}{2^20} pairs of alternatives per dependence and takes up
-#'   to 2e8 steps to find its levels; past either it has no verdict, and the fit
-#'   pins nothing for that dependence and warns that the check could not decide
-#'   (class \code{choicer_near_dependence}). The levels are found in
+#'   pinned parameter (a constant: the rows leave the constants' levels free, so
+#'   a refit can trade the dependence for its combination with another, or move
+#'   a level by its rounding), it is read again with the other pins' constants
+#'   held (each alternative's level one across its pairs; for a group of
+#'   alternatives that shares no choice situation with the rest, the group's own
+#'   level, which one of its constants sets, stays free where that constant is
+#'   not pinned): as it is, and then what the other pins leave of it. Where the
+#'   rows keep one, it is pinned; where they keep none, the dependence was the
+#'   others' again, and what is left is identified by variation that the search
+#'   took for rounding (a near dependence where that variation is small). Where
+#'   the rows' reading changed the dependence so, or the pin's tests read it
+#'   otherwise than the one the pin was chosen for (it moves a bounded constant
+#'   that the other did not, say), the pin stands where its tests pass and it
+#'   moves the dependence by more than 1e-3 of what it moves most, each move
+#'   times its column's norm (a smaller move puts the coefficients that absorb
+#'   the pin at scales that the fit does not reach from its start): at the
+#'   parameter chosen, else at another of the dependence's parameters. A
+#'   pin that the search chose, where the rows' reading leaves its tests
+#'   as they were, is not held to that size: where it barely moves its
+#'   dependence, the fit can fall short, from its start, of the maximum
+#'   that the fit without the check reaches; started at that fit's estimates
+#'   (\code{theta_init}), it reaches it, to the optimizer's tolerance. Where a
+#'   dependence that the rows keep has no pin that passes, by these tests or by
+#'   the search's, the pins are tried as they are with each dependence's moves
+#'   below 1e-12 of its largest dropped (the rounding that the pooled factor and
+#'   the refits leave on columns outside it, which can make a bounded column one
+#'   that a pin would push past its bound), and then other parameters for all
+#'   the dependences at once (64 sets at most, each with one or two pins moved),
+#'   on the directions that the rows keep: the first set at which every pin
+#'   passes so and the rows keep each dependence with the others' constants held
+#'   is pinned. A pin moved off the parameter chosen, to another of its
+#'   dependence's parameters or in a new set, never goes to a column whose
+#'   values dwarf its variation where the search's reading of the dependences at
+#'   the new pins takes its share for rounding (the other columns have a
+#'   dependence of their own that the other dependences do not span), or where
+#'   that reading cannot be made: the rows read such a share only up to the
+#'   column's rounding, and the pin would leave the other columns' dependence
+#'   free. The search's own first pins are not read so: it pins such a column
+#'   first, whatever its share, so that the same data can stop with the
+#'   columns in one order and pin such a column with them in another. Where no
+#'   set passes, the fit stops before the draws, under \code{"warn"} too,
+#'   saying why, as where no pin at 0 leaves the maximum where it is. The
+#'   rows' reading keeps up to \eqn{2^{20}}{2^20} pairs of alternatives per
+#'   dependence and takes up to 2e8 steps to find its levels;
+#'   past either it has no verdict, and the fit pins nothing for that dependence
+#'   and warns that the check could not decide (class
+#'   \code{choicer_near_dependence}). The levels are found in
 #'   double-double sums, about 106 bits: where alternatives are linked by rows
 #'   whose terms span more than about \eqn{2^{100}}{2^100} (a column whose
 #'   values span 30 orders of magnitude across situations), the smallest rows'
@@ -1233,7 +1274,7 @@
 #'   dependence, as below. A dependence that needs a column whose part in it
 #'   is below the pooled rows' rounding (a coefficient \eqn{2^{-48}}{2^-48}
 #'   of the others', or a column whose variation one situation's large
-#'   values dwarf) is not found: the fit pins nothing for it, as without the
+#'   values dwarf) can go unfound: the fit pins nothing for it, as without the
 #'   check (it may warn of a near dependence among the other columns), and
 #'   its information matrix is singular, with the flat directions named. A
 #'   column alone that varies within any situation is never exact: \code{1e15

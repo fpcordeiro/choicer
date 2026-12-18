@@ -277,8 +277,8 @@ BEGIN_RCPP
 END_RCPP
 }
 // ident_certify_pass
-Rcpp::List ident_certify_pass(Rcpp::NumericMatrix X, Rcpp::NumericMatrix W, bool w_by_alt, Rcpp::IntegerVector alt, SEXP M, Rcpp::IntegerVector dir, Rcpp::IntegerVector src, Rcpp::IntegerVector col, Rcpp::NumericVector coef, Rcpp::IntegerVector unit, Rcpp::IntegerVector fix, Rcpp::IntegerVector node, int n_nodes, bool outside, Rcpp::NumericVector tol, Rcpp::NumericMatrix prop, Rcpp::NumericMatrix zero, double budget, double cap);
-RcppExport SEXP _choicer_ident_certify_pass(SEXP XSEXP, SEXP WSEXP, SEXP w_by_altSEXP, SEXP altSEXP, SEXP MSEXP, SEXP dirSEXP, SEXP srcSEXP, SEXP colSEXP, SEXP coefSEXP, SEXP unitSEXP, SEXP fixSEXP, SEXP nodeSEXP, SEXP n_nodesSEXP, SEXP outsideSEXP, SEXP tolSEXP, SEXP propSEXP, SEXP zeroSEXP, SEXP budgetSEXP, SEXP capSEXP) {
+Rcpp::List ident_certify_pass(Rcpp::NumericMatrix X, Rcpp::NumericMatrix W, bool w_by_alt, Rcpp::IntegerVector alt, SEXP M, Rcpp::IntegerVector dir, Rcpp::IntegerVector src, Rcpp::IntegerVector col, Rcpp::NumericVector coef, Rcpp::IntegerVector unit, Rcpp::IntegerVector fix, Rcpp::IntegerVector node, int n_nodes, bool outside, Rcpp::NumericVector tol, Rcpp::NumericMatrix prop, Rcpp::NumericMatrix zero, Rcpp::LogicalMatrix hold, double budget, double cap);
+RcppExport SEXP _choicer_ident_certify_pass(SEXP XSEXP, SEXP WSEXP, SEXP w_by_altSEXP, SEXP altSEXP, SEXP MSEXP, SEXP dirSEXP, SEXP srcSEXP, SEXP colSEXP, SEXP coefSEXP, SEXP unitSEXP, SEXP fixSEXP, SEXP nodeSEXP, SEXP n_nodesSEXP, SEXP outsideSEXP, SEXP tolSEXP, SEXP propSEXP, SEXP zeroSEXP, SEXP holdSEXP, SEXP budgetSEXP, SEXP capSEXP) {
 BEGIN_RCPP
     Rcpp::RObject rcpp_result_gen;
     Rcpp::traits::input_parameter< Rcpp::NumericMatrix >::type X(XSEXP);
@@ -298,9 +298,10 @@ BEGIN_RCPP
     Rcpp::traits::input_parameter< Rcpp::NumericVector >::type tol(tolSEXP);
     Rcpp::traits::input_parameter< Rcpp::NumericMatrix >::type prop(propSEXP);
     Rcpp::traits::input_parameter< Rcpp::NumericMatrix >::type zero(zeroSEXP);
+    Rcpp::traits::input_parameter< Rcpp::LogicalMatrix >::type hold(holdSEXP);
     Rcpp::traits::input_parameter< double >::type budget(budgetSEXP);
     Rcpp::traits::input_parameter< double >::type cap(capSEXP);
-    rcpp_result_gen = Rcpp::wrap(ident_certify_pass(X, W, w_by_alt, alt, M, dir, src, col, coef, unit, fix, node, n_nodes, outside, tol, prop, zero, budget, cap));
+    rcpp_result_gen = Rcpp::wrap(ident_certify_pass(X, W, w_by_alt, alt, M, dir, src, col, coef, unit, fix, node, n_nodes, outside, tol, prop, zero, hold, budget, cap));
     return rcpp_result_gen;
 END_RCPP
 }
@@ -1537,7 +1538,7 @@ static const R_CallMethodDef CallEntries[] = {
     {"_choicer_hmnp_gibbs", (DL_FUNC) &_choicer_hmnp_gibbs, 24},
     {"_choicer_ident_add_outer", (DL_FUNC) &_choicer_ident_add_outer, 2},
     {"_choicer_ident_fill_upper", (DL_FUNC) &_choicer_ident_fill_upper, 1},
-    {"_choicer_ident_certify_pass", (DL_FUNC) &_choicer_ident_certify_pass, 19},
+    {"_choicer_ident_certify_pass", (DL_FUNC) &_choicer_ident_certify_pass, 20},
     {"_choicer_test_softmax_n", (DL_FUNC) &_choicer_test_softmax_n, 1},
     {"_choicer_test_nl_individual_probs", (DL_FUNC) &_choicer_test_nl_individual_probs, 4},
     {"_choicer_test_nl_individual_probs_offered", (DL_FUNC) &_choicer_test_nl_individual_probs_offered, 4},
