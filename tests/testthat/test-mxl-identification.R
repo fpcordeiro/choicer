@@ -2089,7 +2089,7 @@ test_that("the rows' levels must agree through the links between alternatives", 
     .ident_certify_pass(matrix(x), matrix(0, 6L, 0L), FALSE, alt, c(2L, 2L, 2L), 0L, 0L, 0L, 1,
                         0L, -1L, node, n_nodes, outside, 1e-3,
                         matrix(c(numeric(n_nodes - length(prop)), prop)), matrix(0, n_nodes),
-                        1e6, 2^20)
+                        matrix(FALSE, n_nodes), 1e6, 2^20)
   }
   x <- c(10, 10.01, 10, 10.01, 10, 9.98)
   expect_identical(run(x)$status, 1L)
@@ -2109,8 +2109,8 @@ test_that("the rows' levels are found through any order of links, however large"
   run <- function(x, alt, M, node, n_nodes, cap = 2^20) {
     .ident_certify_pass(matrix(x), matrix(0, length(x), 0L), FALSE, as.integer(alt), as.integer(M),
                         0L, 0L, 0L, 1, 0L, -1L, as.integer(node), as.integer(n_nodes), FALSE,
-                        64 * .Machine$double.eps, matrix(0, n_nodes), matrix(0, n_nodes), 2e8,
-                        cap)$status
+                        64 * .Machine$double.eps, matrix(0, n_nodes), matrix(0, n_nodes),
+                        matrix(FALSE, n_nodes), 2e8, cap)$status
   }
   # situations {1,2}, {2,3}, {3,4} and {2,4}, 1's level fixed: x moves by
   # -B in the first, 0 in the next two and brk in the last, which no levels
@@ -2160,7 +2160,7 @@ test_that("the rows' reading refits coefficients that the pooled factor gives on
     .ident_certify_pass(X, matrix(0, nrow(X), 0L), FALSE, as.integer(alt), as.integer(M),
                         integer(p), integer(p), seq_len(p) - 1L, cf, as.integer(unit), fix,
                         as.integer(node), n_nodes, outside, 64 * .Machine$double.eps,
-                        matrix(0, n_nodes), matrix(0, n_nodes), 2e8, 2^20)
+                        matrix(0, n_nodes), matrix(0, n_nodes), matrix(FALSE, n_nodes), 2e8, 2^20)
   }
   # xa = x + age + q / 1024: q's coefficient 6e-13 off, as the pooled factor
   # can give it, breaks the rows where x and xa are small; a step of least
@@ -2251,14 +2251,13 @@ test_that("a refitted dependence is pinned once, on the direction that the rows 
   # x3 = 2^-20 (x1 + x2) + a level per alternative, with 2^42 in one
   # situation's x1: one dependence, while the pooled factor takes x1's
   # variation (2^-10, on 6 rows) for rounding and offers a second direction,
-  # pinned at x1. The rows keep that one only refitted, with ASC_2 moved:
-  # under ASC_2 >= 0 the bounds read the move otherwise than the pin was
-  # chosen for, and under Mu_x3 >= 1 (ASC_2 is then the other direction's
-  # pin) it moves another pin's parameter, so it is the same dependence
-  # again. Either way x1 is no pin: it got one, on the pooled direction
-  # (which pairs of rows break by 0.3% of their terms) or, under Mu_x3 >= 1,
-  # on the refitted one, two pins for one dependence. Each pin taken keeps
-  # every situation's two rows within the rounding of their own terms
+  # pinned at x1. Under ASC_2 >= 0 or Mu_x3 >= 1, ASC_2 is the other
+  # direction's pin, and the rows keep x1's only refitted, with ASC_2 moved:
+  # what ASC_2's pin leaves of it is x1's variation, which the rows do not
+  # keep, so it is the same dependence again. x1 is no pin: it got one, on
+  # the pooled direction (which pairs of rows break by 0.3% of their terms)
+  # or on the refitted one, two pins for one dependence. Each pin taken
+  # keeps every situation's two rows within the rounding of their own terms
   set.seed(1L)
   N <- 40L
   J <- 2L
@@ -2296,14 +2295,12 @@ test_that("a refitted dependence is pinned once, on the direction that the rows 
   }
 })
 
-test_that("a dependence whose refit moves another pin's pivot gets no pin and no near warning", {
+test_that("a dependence whose refit moved another pin's pivot is pinned too", {
   # z = 3 on alternative 2, which the constants absorb, and xa = x / 2 + a
-  # level per alternative + 2^10 on alternative 1, ASC_2 bounded below: the
-  # pooled search gives z's dependence without ASC_2, the pin of xa's, and
-  # the rows keep it only with ASC_2 moving. Two pins that move each other's
-  # pivots may fix one dependence twice, so z gets no pin, as without the
-  # check, and no warning that more than rounding breaks its dependence,
-  # which the rows keep
+  # level per alternative + 2^10 on alternative 1, ASC_2 bounded below: two
+  # dependences. In the order x, xa, z, z's direction normalized against
+  # ASC_2 (the pin of xa's) needs x and xa to keep ASC_2 still: settled on z
+  # alone, the rows kept it only with ASC_2 moving, and it got no pin
   set.seed(11L)
   N <- 400L
   J <- 4L
@@ -2314,11 +2311,705 @@ test_that("a dependence whose refit moves another pin's pivot gets no pin and no
   d$choice <- as.integer(d$alt == rep(apply(u, 2L, which.max), each = J))
   d$xa <- d$x / 2 + c(1.5, -0.2, 0.7, 2.4)[d$alt] + 2^10 * (d$alt == 1L)
   d$z <- 3 * (d$alt == 2L)
+  # a direction's combination of its columns and constants, within each
+  # situation: its largest range, relative to its terms
+  spread <- function(x, nm) {
+    s <- nm[x$support]
+    on <- !startsWith(s, "ASC_")
+    Z <- as.matrix(d[s[on]])
+    lev <- numeric(J)
+    lev[as.integer(sub("ASC_", "", s[!on]))] <- x$v[!on]
+    U <- drop(Z %*% x$v[on]) + lev[d$alt]
+    G <- drop(abs(Z) %*% abs(x$v[on])) + abs(lev[d$alt])
+    max(tapply(U, d$id, function(u) diff(range(u))) / tapply(G, d$id, max))
+  }
+  for (cols in list(c("x", "xa", "z"), c("x", "z", "xa"))) {
+    p <- suppressWarnings(suppressMessages(
+      prepare_mxl_data(d, "id", "alt", "choice", cols, "w")))
+    chk <- id_check(p, lower = c(ASC_2 = 0))
+    nm <- chk$sp$names
+    pins <- nm[vapply(chk$location, `[[`, 1L, "pivot")]
+    expect_identical(pins, c("ASC_2", cols[3L]))
+    expect_null(chk$near)
+    # each pin's direction leaves the other pin's parameter where it is, and
+    # holds in every situation, to the rounding of its terms: z's, read with
+    # ASC_2 held, needs x and xa
+    for (k in 1:2) {
+      expect_false(pins[3L - k] %in% nm[chk$location[[k]]$support])
+      expect_lt(spread(chk$location[[k]], nm), 2^-40)
+    }
+    if (cols[3L] == "z") {
+      expect_setequal(nm[chk$location[[2L]]$support], c("x", "xa", "z", "ASC_3", "ASC_4"))
+    }
+  }
+})
+
+test_that("each dependence that the rows keep is pinned, so that any start gives one fit", {
+  # The data above with 1250 on alternative 1 and z = 4 on alternative 2,
+  # where in the order x, xa, z only ASC_2 was pinned: fits started along
+  # z's dependence reached one likelihood with shares after removing z of
+  # 34% and 52%, and neither predict() nor consumer_surplus() said that the
+  # data do not determine them. Both orders pin two parameters, and each
+  # start, moved along z's dependence (which leaves every utility as it is),
+  # gives the same fit
+  cls <- "choicer_unidentified_specification"
+  set.seed(11L)
+  N <- 400L
+  J <- 4L
+  d <- data.frame(id = rep(seq_len(N), each = J), alt = rep(seq_len(J), N))
+  d$x <- stats::rnorm(nrow(d))
+  d$w <- stats::rnorm(nrow(d))
+  u <- matrix(d$x + c(0, 0.4, -0.2, 0.3)[d$alt] - log(-log(stats::runif(nrow(d)))), J)
+  d$choice <- as.integer(d$alt == rep(apply(u, 2L, which.max), each = J))
+  d$xa <- d$x / 2 + c(1.5, -0.2, 0.7, 2.4)[d$alt] + 1250 * (d$alt == 1L)
+  d$z <- 4 * (d$alt == 2L)
+  cf <- transform(d, z = 0)
+  for (cols in list(c("x", "xa", "z"), c("x", "z", "xa"))) {
+    p <- suppressWarnings(suppressMessages(
+      prepare_mxl_data(d, "id", "alt", "choice", cols, "w")))
+    fit <- function(k) {
+      start <- stats::setNames(c(0, 0, 0, -2, 0, 0, 0), c(cols, "L_11", "ASC_2", "ASC_3", "ASC_4"))
+      start[c("z", "ASC_2")] <- c(-k / 4, k)
+      suppressWarnings(id_fit(p, S = 15L, theta_init = unname(start),
+                              lower = c(ASC_2 = 0, L_11 = -2), upper = c(L_11 = -2)),
+                       classes = cls)
+    }
+    fits <- lapply(c(0, 1, 4), fit)
+    expect_setequal(names(fits[[1L]]$identification$pinned), c("ASC_2", cols[3L]))
+    expect_error(suppressWarnings(id_fit(p, S = 15L, identification = "stop",
+                                         lower = c(ASC_2 = 0, L_11 = -2), upper = c(L_11 = -2))),
+                 class = cls)
+    after <- lapply(fits, function(f) {
+      expect_warning(s <- predict(f, type = "shares", newdata = cf), class = cls,
+                     "`newdata` breaks the dependence")
+      s
+    })
+    for (k in 2:3) {
+      expect_equal(fits[[k]]$loglik, fits[[1L]]$loglik, tolerance = 1e-10)
+      expect_equal(predict(fits[[k]], type = "shares"), predict(fits[[1L]], type = "shares"),
+                   tolerance = 1e-6)
+      expect_equal(after[[k]], after[[1L]], tolerance = 1e-6)
+    }
+    expect_error(consumer_surplus(fits[[1L]], "z"), "z is identified only jointly with",
+                 fixed = TRUE)
+  }
+})
+
+test_that("a dependence that no pin at 0 can remove stops the fit, also under \"warn\"", {
+  # q = 1 on alternative 2, plus 2^46 in one situation, with ASC_2 bounded
+  # below: one dependence. Read on the rows, it moves ASC_2, which its bound
+  # keeps from absorbing q's pin, and a pin of ASC_2 would leave q in the
+  # utilities at a scale where its rounding swamps the pin. It got no pin:
+  # identification = "stop" fitted the model, as did the default
+  set.seed(11L)
+  N <- 400L
+  J <- 4L
+  d <- data.frame(id = rep(seq_len(N), each = J), alt = rep(seq_len(J), N))
+  d$x <- stats::rnorm(nrow(d))
+  d$w <- stats::rnorm(nrow(d))
+  u <- matrix(d$x + c(0, 0.4, -0.2, 0.3)[d$alt] - log(-log(stats::runif(nrow(d)))), J)
+  d$choice <- as.integer(d$alt == rep(apply(u, 2L, which.max), each = J))
+  d$q <- (d$alt == 2L) + 2^46 * (d$id == 1L)
+  for (cols in list(c("q", "x"), c("x", "q"))) {
+    p <- suppressWarnings(suppressMessages(
+      prepare_mxl_data(d, "id", "alt", "choice", cols, "w")))
+    for (action in c("warn", "stop")) {
+      msg <- tryCatch(suppressWarnings(id_fit(p, S = 15L, identification = action,
+                                              lower = c(ASC_2 = 0, L_11 = -2),
+                                              upper = c(L_11 = -2))),
+                      choicer_unidentified_specification = conditionMessage)
+      expect_type(msg, "character")
+      expect_match(msg, "^The model is not identified, so it is not fitted\\. q is not identified")
+      if (action == "warn") {
+        expect_match(msg, paste("ASC_2 is bounded, so it cannot absorb the pin; pinned by",
+                                "hand, ASC_2 would leave q in the utilities"), fixed = TRUE)
+        expect_match(msg, "Leave q out, drop the bounds, or compute it again", fixed = TRUE)
+      }
+    }
+  }
+})
+
+test_that("a dependence that the pooled factor gives part of another is pinned on the rows' line", {
+  # z = 4 on alternative 3 (plus 2^46 in one situation) and q = 1 there
+  # (plus 2^44 in another), which the constants absorb, and xa = x / 2 + a
+  # level per alternative + 1024 on alternative 1, with ASC_2 bounded below:
+  # three dependences. The pooled factor, whose rounding grows with z's
+  # values, gives z's direction a part of xa's: the rows keep it only with
+  # ASC_2 (the pin of xa's) moving, or not at all, and in the order q, z, x,
+  # xa it got no pin, and fits started along z's dependence ended apart.
+  # What the other pins leave of the line that the rows keep is z's
+  # dependence alone, pinned in both orders
+  cls <- "choicer_unidentified_specification"
+  mk <- function(seed) {
+    set.seed(seed)
+    N <- 400L
+    J <- 3L
+    d <- data.frame(id = rep(seq_len(N), each = J), alt = rep(seq_len(J), N))
+    n <- nrow(d)
+    d$x <- round(stats::rnorm(n) * 8) / 8
+    d$w <- stats::rnorm(n)
+    d$choice <- as.integer(d$alt == rep(sample(J, N, TRUE), each = J))
+    d$xa <- d$x / 2 + c(-1.25, 0.25, -0.75)[d$alt] + 1024 * (d$alt == 1L)
+    d$z <- 4 * (d$alt == 3L) + 2^46 * (d$id == 1L)
+    d$q <- (d$alt == 3L) + 2^44 * (d$id == 2L)
+    d
+  }
+  # a direction's combination of its columns and constants, within each
+  # situation: its largest range, relative to its terms
+  spread <- function(x, nm, d) {
+    s <- nm[x$support]
+    on <- !startsWith(s, "ASC_")
+    Z <- as.matrix(d[s[on]])
+    lev <- numeric(3L)
+    lev[as.integer(sub("ASC_", "", s[!on]))] <- x$v[!on]
+    U <- drop(Z %*% x$v[on]) + lev[d$alt]
+    G <- drop(abs(Z) %*% abs(x$v[on])) + abs(lev[d$alt])
+    max(tapply(U, d$id, function(u) diff(range(u))) / tapply(G, d$id, max))
+  }
+  for (seed in c(3L, 5L)) {
+    d <- mk(seed)
+    for (cols in list(c("q", "z", "x", "xa"), c("xa", "x", "z", "q"))) {
+      p <- suppressWarnings(suppressMessages(prepare_mxl_data(d, "id", "alt", "choice", cols, "w")))
+      chk <- id_check(p, lower = c(ASC_2 = 0))
+      nm <- chk$sp$names
+      expect_setequal(nm[vapply(chk$location, `[[`, 1L, "pivot")], c("z", "q", "ASC_2"))
+      expect_null(chk$near)
+      for (x in chk$location) expect_lt(spread(x, nm, d), 2^-40)
+      if (seed != 3L) next
+      # the fit, from starts moved along z's dependence (which leaves every
+      # utility difference as it is), and what is computed from it
+      fit <- function(k) {
+        start <- stats::setNames(numeric(length(cols) + 3L), c(cols, "L_11", "ASC_2", "ASC_3"))
+        start[c("L_11", "z", "ASC_3")] <- c(-2, k, -4 * k)
+        suppressWarnings(id_fit(p, S = 15L, theta_init = unname(start),
+                                lower = c(ASC_2 = 0, L_11 = -2), upper = c(L_11 = -2)),
+                         classes = cls)
+      }
+      fits <- lapply(c(0, 0.5, -0.5), fit)
+      expect_setequal(names(fits[[1L]]$identification$pinned), c("z", "q", "ASC_2"))
+      for (k in 2:3) {
+        expect_equal(fits[[k]]$loglik, fits[[1L]]$loglik, tolerance = 1e-10)
+        expect_equal(predict(fits[[k]], type = "shares"), predict(fits[[1L]], type = "shares"),
+                     tolerance = 1e-6)
+      }
+      expect_warning(predict(fits[[1L]], type = "shares", newdata = transform(d, z = 0)),
+                     "`newdata` breaks the dependence", class = cls)
+      expect_error(consumer_surplus(fits[[1L]], "z"), "z is identified only jointly with",
+                   fixed = TRUE)
+      expect_error(suppressWarnings(id_fit(p, S = 15L, identification = "stop",
+                                           lower = c(ASC_2 = 0, L_11 = -2), upper = c(L_11 = -2))),
+                   class = cls)
+    }
+  }
+})
+
+test_that("a dependence whose pins the bounds hold is pinned with new pivots for all", {
+  # xa = x + a level per alternative + 2^10 on alternative 3, z = 3 on
+  # alternative 4, q = 1 on alternative 3 and y = x / 4 + 1 on alternative
+  # 2, with ASC_2, ASC_3 and q at least 0 and xa at least -5: four
+  # dependences. The search pins q, ASC_2 and z and holds xa's, whose pin
+  # would move ASC_3 against its bound, as would its others but those that
+  # another direction moves. It got no pin: the rows kept it only with ASC_2
+  # moving. Pins of q, ASC_3, ASC_2 and z pass, q's and ASC_3's directions
+  # each with a part of xa's
+  cls <- "choicer_unidentified_specification"
+  N <- 80L
+  J <- 4L
+  mk <- function(seed) {
+    set.seed(seed)
+    d <- data.frame(id = rep(seq_len(N), each = J), alt = rep(seq_len(J), N))
+    d$x <- round(stats::rnorm(nrow(d)) * 8) / 8
+    d$w <- stats::rnorm(nrow(d))
+    d$choice <- 0L
+    d$choice[(seq_len(N) - 1L) * J + sample.int(J, N, replace = TRUE)] <- 1L
+    d$xa <- d$x + c(-2, 2.25, -0.75, -0.75)[d$alt] + 1024 * (d$alt == 3L)
+    d$z <- 3 * (d$alt == 4L)
+    d$q <- 1 * (d$alt == 3L)
+    d$y <- d$x / 4 + (d$alt == 2L)
+    d
+  }
+  lower <- c(ASC_2 = 0, ASC_3 = 0, xa = -5, q = 0)
+  # in seed 1 the search holds xa's pin; in seed 2 the rows' reading does
+  for (seed in 1:2) {
+    d <- mk(seed)
+    for (cols in list(c("xa", "z", "q", "x", "y"), c("y", "x", "q", "z", "xa"))) {
+      p <- suppressWarnings(suppressMessages(prepare_mxl_data(d, "id", "alt", "choice", cols, "w")))
+      chk <- id_check(p, lower = lower)
+      nm <- chk$sp$names
+      expect_setequal(nm[vapply(chk$location, `[[`, 1L, "pivot")], c("q", "ASC_3", "ASC_2", "z"))
+      for (x in chk$location) {
+        expect_false(x$fixed || length(x$stuck) > 0L || length(x$swamped) > 0L)
+      }
+      # the fit: the pins leave its maximum where it is, a change of xa
+      # breaks a dependence that they name, and "stop" stops
+      lo <- c(lower, L_11 = -2)
+      f <- suppressWarnings(id_fit(p, S = 15L, lower = lo, upper = c(L_11 = -2)), classes = cls)
+      expect_setequal(names(f$identification$pinned), c("q", "ASC_3", "ASC_2", "z"))
+      free <- id_fit(p, S = 15L, identification = "none", lower = lo, upper = c(L_11 = -2))
+      expect_equal(f$loglik, free$loglik, tolerance = 1e-10)
+      expect_warning(predict(f, type = "shares", newdata = transform(d, xa = x)),
+                     "`newdata` breaks the dependence", class = cls)
+      expect_error(suppressWarnings(id_fit(p, S = 15L, identification = "stop", lower = lo,
+                                           upper = c(L_11 = -2))),
+                   class = cls)
+    }
+  }
+})
+
+test_that("a pin of a parameter that its dependence barely moves stops the fit", {
+  # In the first design, z2 = a level per alternative and xc = x / 4 +
+  # x2 / 2 + a level per alternative + 2^24 on alternative 5, with
+  # ASC_2 >= -1 and 0 <= ASC_3 <= 5: two dependences, whose pins only ASC_2
+  # and ASC_3 can take (the bounds keep the others from absorbing one).
+  # xc's then moves ASC_3 by 2e-7 of what it moves ASC_5, and a pin of
+  # ASC_3 puts the coefficients that absorb it at millions, where the fit
+  # stopped (a success code) 2.3 below the likelihood's maximum; with the
+  # pins dropped, identification = "stop" fitted the model. In the second,
+  # xa = x / 2 + a level per alternative + 2^30 on alternative 4, z3 = 1 on
+  # alternatives 3 and 4 and q = 1 on alternative 4 (plus 2^24 in two
+  # situations), with ASC_2 >= 0 and ASC_4 >= 0: three dependences, of
+  # which only ASC_4's was pinned, and the fit left the other two free. No
+  # pin removes such a dependence safely, so the fit stops before the
+  # draws, saying why
+  dy <- function(n) round(stats::rnorm(n) * 256) / 256
+  mk <- function(seed, J, N, lev, ...) {
+    set.seed(seed)
+    d <- data.frame(id = rep(seq_len(N), each = J), alt = rep(seq_len(J), N))
+    n <- nrow(d)
+    d$x <- dy(n)
+    d$x2 <- dy(n)
+    d$w <- dy(n)
+    u <- d$x + c(0, 0.4, -0.2, 0.3, 0.1, -0.1)[d$alt] + stats::rnorm(N, 0.5, 0.8)[d$id] * d$w -
+      log(-log(stats::runif(n)))
+    d$choice <- as.integer(seq_len(n) %in% tapply(seq_len(n), d$id, function(r) r[which.max(u[r])]))
+    d
+  }
+  d1 <- mk(120L, 6L, 300L)
+  d1$z2 <- c(0, -0.625, -0.9375, -1.6875, -0.75, -0.9375)[d1$alt]
+  d1$xc <- d1$x / 4 + d1$x2 / 2 + c(0, -1.5625, 0.3125, 0.5625, 0.25, -0.625)[d1$alt] +
+    2^24 * (d1$alt == 5L)
+  d2 <- mk(40L, 4L, 400L)
+  d2$xa <- d2$x / 2 + c(0.8125, -1, 0, 0)[d2$alt] + 2^30 * (d2$alt == 4L)
+  d2$z3 <- as.numeric(d2$alt %in% 3:4)
+  d2$q <- (d2$alt == 4L) + 2^24 * (d2$id %in% c(29L, 203L))
+  designs <- list(
+    list(d = d1, cols = c("xc", "x", "x2", "z2"), lower = c(ASC_2 = -1, ASC_3 = 0),
+         upper = c(ASC_3 = 5), pin = "ASC_3"),
+    list(d = d2, cols = c("q", "z3", "x", "xa", "x2"), lower = c(ASC_2 = 0, ASC_4 = 0, L_11 = -2),
+         upper = c(L_11 = -2), pin = "ASC_2"))
+  for (ds in designs) {
+    for (cols in list(ds$cols, rev(ds$cols))) {
+      p <- suppressWarnings(suppressMessages(prepare_mxl_data(ds$d, "id", "alt", "choice", cols, "w")))
+      for (action in c("warn", "stop")) {
+        msg <- tryCatch(suppressWarnings(id_fit(p, S = 15L, identification = action,
+                                                lower = ds$lower, upper = ds$upper)),
+                        choicer_unidentified_specification = conditionMessage)
+        expect_type(msg, "character")
+        expect_match(msg, "^The model is not identified, so it is not fitted\\.")
+        if (action == "warn") {
+          expect_match(msg, paste("A pin of", ds$pin, "at 0 would put the coefficients that",
+                                  "absorb it at scales that the fit does not reach from its start"),
+                       fixed = TRUE)
+        }
+      }
+    }
+  }
+})
+
+test_that("new pivots skip a column whose values dwarf its variation where the search reads its share as rounding", {
+  # Within each situation x1 = -s3 / 2, x2 = s1 / 2 - 2 s3 + 1 on
+  # alternative 1 and w1 = s3 - s1 + 1/2 on alternative 4, so that
+  # w1 = 6 x1 - 2 x2 + 2 on alternative 1 + 1/2 on alternative 4: Mu_w1's
+  # column is a combination of x1's, x2's and the constants'. Each column
+  # also has a large level per situation (x1's 4e15 to 8e15, whose rounding
+  # is as large as x1's variation). The search's pin, Mu_w1, would move its
+  # effect onto x1's coefficient, which x1's rounding swamps: the fit stops.
+  # New pivots for all the dependences moved that pin onto x1 itself, whose
+  # share of the dependence the rows read only up to its rounding and the
+  # search's reading at that pivot takes for rounding: the fit pinned x1,
+  # where moving the unchecked fit's estimates along the dependence to
+  # x1 = 0 lowers the log-likelihood by about 1 (the stored values break the
+  # dependence by x1's rounding, which the fit reads as variation)
+  set.seed(1L)
+  N <- 80L
+  J <- 4L
+  d <- data.frame(id = rep(seq_len(N), each = J), alt = rep(seq_len(J), N))
+  n <- nrow(d)
+  s1 <- stats::rnorm(n)
+  s3 <- stats::rnorm(n)
+  lev <- function() stats::runif(N, 1, 2)[d$id]
+  d$x1 <- 4e15 * lev() - s3 / 2
+  d$x2 <- 1e15 * lev() + (d$alt == 1L) - 2 * s3 + s1 / 2
+  d$w1 <- 1e15 * lev() + (d$alt == 4L) / 2 - s1 + s3
+  d$choice <- as.integer(d$alt == rep(sample(J, N, TRUE), each = J))
+  for (cols in list(c("x1", "x2"), c("x2", "x1"))) {
+    p <- suppressWarnings(suppressMessages(prepare_mxl_data(d, "id", "alt", "choice", cols, "w1")))
+    for (action in c("warn", "stop")) {
+      msg <- tryCatch(suppressWarnings(id_fit(p, S = 15L, identification = action,
+                                              rc_dist = 0L, rc_mean = TRUE)),
+                      choicer_unidentified_specification = conditionMessage)
+      expect_type(msg, "character")
+      expect_match(msg, "^The model is not identified, so it is not fitted\\.")
+      if (action == "warn") {
+        expect_match(msg, paste("A pin of Mu_w1 at 0 would move its effect onto the coefficient",
+                                "of x1, whose values dwarf its variation"),
+                     fixed = TRUE)
+      }
+    }
+  }
+})
+
+test_that("new pivots keep a column whose values dwarf its variation where another pin holds the others' dependence", {
+  # x2 is a combination of the constants, pinned at ASC_2, and x4 one of
+  # x1, x2, x3 and the constants. x3 has 2^50 in one situation and x4 2^40
+  # in another, where their values dwarf their variation. In the order x1,
+  # x2, x3, x4 the search pins x4, whose pin would move its effect onto x3's
+  # coefficient; new pivots move it onto x3, whose pin moves nothing rough.
+  # The check refused x3 as a column whose share the search's reading takes
+  # for rounding, as the other columns had a dependence of their own: x2's,
+  # which the pin of ASC_2 holds. That order stopped and the other pinned x3
+  # (at 9cbf2c2 neither pinned x4's dependence)
+  set.seed(1L)
+  N <- 80L
+  J <- 3L
+  d <- data.frame(id = rep(seq_len(N), each = J), alt = rep(seq_len(J), N))
+  n <- nrow(d)
+  d$x1 <- sample(-2:2, n, TRUE)
+  d$x2 <- c(-5.5, -4, 4)[d$alt]
+  d$x3 <- sample(-2:2, n, TRUE)
+  d$x4 <- d$x1 / 2 - 2 * d$x2 + 3 * d$x3 + c(0.5, -1, 2)[d$alt] + sample(-3:3, N, TRUE)[d$id]
+  d$x4[d$id == 1L] <- d$x4[d$id == 1L] + 2^40
+  d$x3[d$id == 50L] <- d$x3[d$id == 50L] + 2^50
+  d$w <- sample(-2:2, n, TRUE)
+  d$choice <- as.integer(d$alt == rep(sample(J, N, TRUE), each = J))
+  ll <- numeric()
+  for (cols in list(c("x1", "x2", "x3", "x4"), c("x4", "x3", "x2", "x1"))) {
+    p <- suppressWarnings(suppressMessages(prepare_mxl_data(d, "id", "alt", "choice", cols, "w")))
+    fit <- suppressWarnings(id_fit(p, S = 15L, rc_dist = 0L, upper = c(ASC_2 = 0)))
+    expect_setequal(names(fit$identification$pinned), c("x3", "ASC_2"))
+    ll <- c(ll, fit$loglik)
+  }
+  expect_equal(ll[2L], ll[1L], tolerance = 1e-6)
+})
+
+test_that("new pivots skip a column whose values dwarf its variation where another pin's constant does not hold the others' dependence", {
+  # The recipe of the test above, its variation three times as large, with
+  # z the indicator of alternative 3, ASC_3 <= 0 (z's dependence is pinned
+  # at ASC_3), and alternative 3's levels 101 on x2 and -200 on w1. New
+  # pivots move the pin of x2 onto x1, and the search's reading at them
+  # takes x1's share for rounding: x2 alone is its levels within the check's
+  # tolerance, a dependence that moves ASC_3 and that the other dependences
+  # do not span (with z standing in for ASC_3 it moves no pin), which the
+  # pin of x1 would leave free. The check counted it as held, as one that
+  # moves another pin's constant, and pinned x1, Mu_w1 and ASC_3: with 30
+  # draws, the best of several starts for those pins falls 0.46 short in
+  # log-likelihood of the best for Mu_w1 and ASC_3 pinned alone. With x2
+  # before x1 the search picks x1 itself, and its own picks are not read so:
+  # those orders pin x1, as at 9cbf2c2 (a limit that the help states)
+  set.seed(1L)
+  N <- 80L
+  J <- 4L
+  d <- data.frame(id = rep(seq_len(N), each = J), alt = rep(seq_len(J), N))
+  n <- nrow(d)
+  s1 <- stats::rnorm(n)
+  s3 <- stats::rnorm(n)
+  lev <- function() stats::runif(N, 1, 2)[d$id]
+  d$x1 <- 4e15 * lev() - 1.5 * s3
+  d$x2 <- 1e15 * lev() + (d$alt == 1L) + 101 * (d$alt == 3L) - 6 * s3 + 1.5 * s1
+  d$w1 <- 1e15 * lev() + (d$alt == 4L) / 2 - 200 * (d$alt == 3L) - 3 * s1 + 3 * s3
+  d$z <- as.numeric(d$alt == 3L)
+  d$choice <- as.integer(d$alt == rep(sample(J, N, TRUE), each = J))
+  p <- suppressWarnings(suppressMessages(prepare_mxl_data(d, "id", "alt", "choice", c("x1", "x2", "z"), "w1")))
+  for (action in c("warn", "stop")) {
+    msg <- tryCatch(suppressWarnings(id_fit(p, S = 15L, identification = action, rc_dist = 0L,
+                                            rc_mean = TRUE, upper = c(ASC_3 = 0))),
+                    choicer_unidentified_specification = conditionMessage)
+    expect_type(msg, "character")
+    expect_match(msg, "^The model is not identified, so it is not fitted\\.")
+    if (action == "warn") {
+      expect_match(msg, paste("A pin of x2 at 0 would move its effect onto the coefficient",
+                              "of x1, whose values dwarf its variation"),
+                   fixed = TRUE)
+    }
+  }
+})
+
+test_that("a joined group's level counts in a settled direction's moves of the constants", {
+  # alternatives 1 and 2, and 3 to 5, never share a situation, and z = 1 on
+  # alternative 4, with z >= 1, ASC_3 <= 0, ASC_4 >= 0 and ASC_5 >= -5: one
+  # group's level joins the columns' combinations. Settled again without
+  # that level, a direction that moved the other pin's constant only
+  # through it would pass for one that does not (as an earlier form of
+  # these settles did), and the fit would stop where the pins of ASC_4 and
+  # ASC_3 pass
+  set.seed(5L)
+  N <- 300L
+  d <- do.call(rbind, lapply(seq_len(N), function(i) {
+    data.frame(id = i, alt = if (i %% 2L) 1:2 else 3:5)
+  }))
+  d$x <- stats::rnorm(nrow(d))
+  d$w <- stats::rnorm(nrow(d))
+  d$choice <- 0L
+  for (i in unique(d$id)) {
+    r <- which(d$id == i)
+    d$choice[r[sample.int(length(r), 1L)]] <- 1L
+  }
+  d$z <- as.numeric(d$alt == 4L)
+  p <- suppressWarnings(suppressMessages(prepare_mxl_data(d, "id", "alt", "choice", c("x", "z"), "w")))
+  chk <- id_check(p, lower = c(z = 1, ASC_4 = 0, ASC_5 = -5), upper = c(ASC_3 = 0))
+  nm <- chk$sp$names
+  expect_setequal(nm[vapply(chk$location, `[[`, 1L, "pivot")], c("ASC_4", "ASC_3"))
+  expect_warning(.mxl_ident_respond(chk, "warn", "none", "choice situation"),
+                 "ASC_4 is not identified, so it is pinned at 0",
+                 class = "choicer_unidentified_specification")
+})
+
+test_that("a dependence whose line needs another's own pivot to keep the others still is pinned", {
+  # z1 = 1 on alternatives 3 and 4, z2 = 2 on alternatives 2 and 3, and
+  # xa3 = x / 2 + a level per alternative + 2^10 on alternative 3, with
+  # ASC_3 >= 0: three dependences. In the order z2, z1, xa3, x only ASC_3
+  # was pinned, and every standard error was NA. Both orders pin three
+  # parameters, and each start moved along z1's dependence (which leaves
+  # every utility as it is) gives one fit
+  cls <- "choicer_unidentified_specification"
+  set.seed(1L)
+  N <- 300L
+  J <- 5L
+  d <- data.frame(id = rep(seq_len(N), each = J), alt = rep(seq_len(J), N))
+  n <- nrow(d)
+  d$x <- round(stats::rnorm(n) * 8) / 8
+  d$w <- round(stats::rnorm(n) * 8) / 8
+  u <- d$x + c(0, 0.4, -0.2, 0.3, 0.1)[d$alt] - log(-log(stats::runif(n)))
+  d$choice <- as.integer(seq_len(n) %in% tapply(seq_len(n), d$id, function(r) r[which.max(u[r])]))
+  d$z1 <- as.numeric(d$alt %in% 3:4)
+  d$z2 <- 2 * (d$alt %in% 2:3)
+  d$xa3 <- d$x / 2 + c(1.9375, 1.1875, -0.5, 1.5625, -0.5)[d$alt] + 2^10 * (d$alt == 3L)
+  cf <- transform(d, z1 = 0)
+  lo <- c(ASC_3 = 0, L_11 = -2)
+  up <- c(L_11 = -2)
+  for (cols in list(c("z2", "z1", "xa3", "x"), c("x", "xa3", "z1", "z2"))) {
+    p <- suppressWarnings(suppressMessages(
+      prepare_mxl_data(d, "id", "alt", "choice", cols, "w")))
+    fit <- function(k) {
+      start <- stats::setNames(c(0, 0, 0, 0, -2, 0, 0, 0, 0),
+                               c(cols, "L_11", paste0("ASC_", 2:5)))
+      start[c("z1", "z2", "ASC_2", "ASC_4")] <- c(k, -k / 2, k, -k)
+      suppressWarnings(id_fit(p, S = 15L, theta_init = unname(start), lower = lo, upper = up),
+                       classes = cls)
+    }
+    fits <- lapply(c(0, 1, 4), fit)
+    pinned <- names(fits[[1L]]$identification$pinned)
+    expect_length(pinned, 3L)
+    expect_true(all(c("ASC_3", "z1") %in% pinned))
+    # the five that are neither pinned nor fixed (L_11)
+    expect_identical(sum(is.finite(fits[[1L]]$se)), 5L)
+    expect_error(suppressWarnings(id_fit(p, S = 15L, identification = "stop", lower = lo,
+                                         upper = up)),
+                 class = cls)
+    after <- lapply(fits, function(f) {
+      expect_warning(s <- predict(f, type = "shares", newdata = cf), class = cls,
+                     "`newdata` breaks the dependence")
+      s
+    })
+    for (k in 2:3) {
+      expect_equal(fits[[k]]$loglik, fits[[1L]]$loglik, tolerance = 1e-10)
+      expect_equal(after[[k]], after[[1L]], tolerance = 1e-6)
+    }
+    expect_error(consumer_surplus(fits[[1L]], "z1"), "z1 is identified only jointly with",
+                 fixed = TRUE)
+  }
+})
+
+test_that("a dependence that the rows keep through a third alternative's rows is pinned", {
+  # x on a grid of eighths, xa = x + a level per alternative + 2^20 on
+  # alternative 2, z = 1 on alternative 1 + 2^40 in one situation, q = 2 on
+  # alternative 3 + 2^47 in another, y = x / 4 + 1 on alternative 1, with
+  # ASC_2 <= 0: four dependences. In both orders z got no pin, with no
+  # message. Read with ASC_2 (another pin) held, z's line must also be
+  # refitted with each alternative's level shared across its pairs: taken
+  # pair by pair, as if no row tied alternative 1's level to alternative
+  # 2's where the rows meet through alternative 3's, the refit took the
+  # step that it takes with nothing held, and the rows broke it. Both orders
+  # pin z, and each start moved along its dependence gives one fit
+  cls <- "choicer_unidentified_specification"
+  set.seed(58L)
+  N <- 80L
+  J <- 3L
+  d <- data.frame(id = rep(seq_len(N), each = J), alt = rep(seq_len(J), N))
+  n <- nrow(d)
+  d$x <- round(stats::rnorm(n) * 8) / 8
+  d$w <- stats::rnorm(n)
+  d$choice <- as.integer(stats::ave(stats::runif(n), d$id, FUN = function(u) u == max(u)))
+  d$xa <- d$x + c(0.75, -0.75, -0.25)[d$alt] + 2^20 * (d$alt == 2L)
+  d$z <- (d$alt == 1L) + 2^40 * (d$id == 1L)
+  d$q <- 2 * (d$alt == 3L) + 2^47 * (d$id == 2L)
+  d$y <- d$x / 4 + (d$alt == 1L)
+  cf <- transform(d, z = 0)
+  lo <- c(y = -5, L_11 = -2)
+  up <- c(ASC_2 = 0, L_11 = -2)
+  for (cols in list(c("xa", "y", "z", "x", "q"), c("q", "x", "z", "y", "xa"))) {
+    p <- suppressWarnings(suppressMessages(
+      prepare_mxl_data(d, "id", "alt", "choice", cols, "w")))
+    chk <- id_check(p, lower = lo, upper = up)
+    nm <- chk$sp$names
+    expect_setequal(nm[vapply(chk$location, `[[`, 1L, "pivot")], c("q", "z", "y", "ASC_2"))
+    expect_null(chk$near)
+    fit <- function(k) {
+      start <- stats::setNames(c(0, 0, 0, 0, 0, -2, 0, 0), c(cols, "L_11", "ASC_2", "ASC_3"))
+      start[c("z", "ASC_2", "ASC_3")] <- k
+      suppressWarnings(id_fit(p, S = 15L, theta_init = unname(start), lower = lo, upper = up),
+                       classes = cls)
+    }
+    fits <- lapply(c(0, -1, -4), fit)
+    expect_setequal(names(fits[[1L]]$identification$pinned), c("q", "z", "y", "ASC_2"))
+    expect_error(suppressWarnings(id_fit(p, S = 15L, identification = "stop", lower = lo,
+                                         upper = up)),
+                 class = cls)
+    after <- lapply(fits, function(f) {
+      expect_warning(s <- predict(f, type = "shares", newdata = cf), class = cls,
+                     "`newdata` breaks the dependence")
+      s
+    })
+    for (k in 2:3) {
+      expect_equal(fits[[k]]$loglik, fits[[1L]]$loglik, tolerance = 1e-10)
+      expect_equal(after[[k]], after[[1L]], tolerance = 1e-6)
+    }
+    expect_error(consumer_surplus(fits[[1L]], "z"), "z is identified only jointly with",
+                 fixed = TRUE)
+  }
+})
+
+test_that("a held constant of a group of alternatives takes the group's level, which is free", {
+  # alternatives 1 and 2, and 3 to 5, never share a situation, so ASC_5 sets
+  # the second group's level. xa = x + a level per alternative + 2^10 on
+  # alternative 3, z = 1 on alternative 1 + 2^40 in one situation, q = 2 on
+  # alternative 3 + 2^47 in another and y = x / 4 + 1/2 on alternative 4,
+  # with ASC_2 >= 0, ASC_3 >= 0, ASC_4 >= -5, z <= 0 and y <= 0: five
+  # dependences, of which only z's and y's got pins, with no message. Read
+  # with the constants of ASC_3 and ASC_4 (other pins) held, q's direction
+  # must leave the group's level free: held at its own move of ASC_5, the
+  # pooled factor's to its rounding, which the rows resolve far more
+  # finely, their alternatives' levels break it, and q is left free
+  cls <- "choicer_unidentified_specification"
+  set.seed(1L)
+  N <- 80L
+  d <- do.call(rbind, lapply(seq_len(N), function(i) {
+    data.frame(id = i, alt = if (i %% 2L) 1:2 else 3:5)
+  }))
+  n <- nrow(d)
+  d$x <- round(stats::rnorm(n) * 8) / 8
+  d$w <- stats::rnorm(n)
+  d$choice <- as.integer(stats::ave(stats::runif(n), d$id, FUN = function(u) u == max(u)))
+  d$xa <- d$x + c(0.25, 0.25, 1023.75, -0.75, -1.5)[d$alt]
+  d$z <- (d$alt == 1L) + 2^40 * (d$id == 1L)
+  d$q <- 2 * (d$alt == 3L) + 2^47 * (d$id == 2L)
+  d$y <- d$x / 4 + 0.5 * (d$alt == 4L)
+  lo <- c(ASC_2 = 0, ASC_3 = 0, ASC_4 = -5)
+  up <- c(z = 0, y = 0)
+  pins <- c("z", "q", "y", "ASC_4", "ASC_3")
+  orders <- list(c("q", "x", "xa", "z", "y"), c("y", "z", "xa", "x", "q"),
+                 c("x", "xa", "y", "q", "z"))
+  for (cols in orders) {
+    p <- suppressWarnings(suppressMessages(
+      prepare_mxl_data(d, "id", "alt", "choice", cols, "w")))
+    chk <- id_check(p, lower = lo, upper = up)
+    nm <- chk$sp$names
+    expect_setequal(nm[vapply(chk$location, `[[`, 1L, "pivot")], pins)
+    expect_null(chk$near)
+  }
+  for (cols in orders[1:2]) {
+    p <- suppressWarnings(suppressMessages(
+      prepare_mxl_data(d, "id", "alt", "choice", cols, "w")))
+    f <- suppressWarnings(id_fit(p, S = 15L, lower = lo, upper = up), classes = cls)
+    expect_setequal(names(f$identification$pinned), pins)
+    expect_error(suppressWarnings(id_fit(p, S = 15L, identification = "stop", lower = lo,
+                                         upper = up)),
+                 class = cls)
+  }
+})
+
+test_that("a bounded column that a dependence moves only by its rounding holds no pin", {
+  # xa1 = x / 4 + a level per alternative + 2^30 on alternative 1, and xa2 =
+  # x + a level + 2^24 on alternative 4, in situations of two to four
+  # alternatives, with x2 >= 0, ASC_2 >= -5 and ASC_4 >= 0: two dependences,
+  # pinned at ASC_4 and ASC_2. x2 is in neither, but the pooled factor and
+  # the rows' refit leave it a move at their rounding (1e-26 of the largest
+  # in these seeds); where that move made x2 a column that ASC_4's pin
+  # would push past its bound, the fit stopped, and no other pins passed
+  for (seed in c(1L, 3L, 16L)) {
+    set.seed(seed)
+    N <- 400L
+    J <- 4L
+    d <- do.call(rbind, lapply(seq_len(N), function(i) {
+      data.frame(id = i, alt = sort(sample(J, sample(2:J, 1L))))
+    }))
+    n <- nrow(d)
+    g8 <- function(n) round(stats::rnorm(n) * 8) / 8
+    d$x <- g8(n)
+    d$x2 <- g8(n)
+    d$w <- g8(n)
+    d$choice <- 0L
+    u <- d$x + 0.5 * d$x2 - log(-log(stats::runif(n)))
+    d$choice[unlist(tapply(seq_len(n), d$id, function(r) r[which.max(u[r])]))] <- 1L
+    d$xa1 <- d$x / 4 + (round(stats::rnorm(J) * 16) / 16)[d$alt] + 2^30 * (d$alt == 1L)
+    d$xa2 <- d$x + (round(stats::rnorm(J) * 16) / 16)[d$alt] + 2^24 * (d$alt == 4L)
+    p <- suppressWarnings(suppressMessages(
+      prepare_mxl_data(d, "id", "alt", "choice", c("x2", "xa2", "xa1", "x"), "w")))
+    chk <- id_check(p, lower = c(ASC_2 = -5, ASC_4 = 0, x2 = 0))
+    nm <- chk$sp$names
+    expect_setequal(nm[vapply(chk$location, `[[`, 1L, "pivot")], c("ASC_4", "ASC_2"))
+    for (x in chk$location) expect_false("x2" %in% nm[x$stuck])
+    expect_warning(.mxl_ident_respond(chk, "warn", "none", "choice situation"),
+                   "ASC_4 is not identified, so it is pinned at 0",
+                   class = "choicer_unidentified_specification")
+  }
+})
+
+test_that("a held constant of a group pinned at once takes its own level: the group's is fixed", {
+  # Alternatives 1 and 2, and 3 to 5, share no choice situation, and none of
+  # the second group's constants is bounded: its level is pinned at once,
+  # at ASC_5, which no direction then moves. xa1 = x / 4 + a level + 2^30 on
+  # alternative 3, y2 = x / 4 + 1024 on alternative 3 and z23 = 1 on
+  # alternatives 3 and 4. Read with ASC_3 (another pin) held, y2's and
+  # z23's dependences took the group's level as free, as where no constant
+  # of the group is pinned: the shift that kept ASC_3 still moved ASC_5,
+  # which the directions do not carry, and both were recorded off the rows
+  # by up to 5e-7 of their terms
+  set.seed(1L)
+  N <- 80L
+  d <- do.call(rbind, lapply(seq_len(N), function(i) {
+    data.frame(id = i, alt = if (i %% 2L) 1:2 else 3:5)
+  }))
+  n <- nrow(d)
+  g8 <- function(n) round(stats::rnorm(n) * 8) / 8
+  d$x <- g8(n)
+  d$x2 <- g8(n)
+  d$w <- g8(n)
+  d$choice <- as.integer(stats::ave(stats::runif(n), d$id, FUN = function(u) u == max(u)))
+  d$xa1 <- d$x / 4 + (round(stats::rnorm(5L) * 16) / 16)[d$alt] + 2^30 * (d$alt == 3L)
+  d$y2 <- d$x / 4 + 1024 * (d$alt == 3L)
+  d$z23 <- as.numeric(d$alt %in% 3:4)
   p <- suppressWarnings(suppressMessages(
-    prepare_mxl_data(d, "id", "alt", "choice", c("x", "xa", "z"), "w")))
-  chk <- id_check(p, lower = c(ASC_2 = 0))
-  expect_identical(chk$sp$names[vapply(chk$location, `[[`, 1L, "pivot")], "ASC_2")
-  expect_null(chk$near)
+    prepare_mxl_data(d, "id", "alt", "choice", c("z23", "y2", "xa1", "x2", "x"), "w")))
+  chk <- id_check(p, lower = c(z23 = -5, xa1 = 1, x = 1))
+  nm <- chk$sp$names
+  # a direction's combination of its columns and constants, within each
+  # situation that it involves: its largest range, relative to its terms
+  spread <- function(x) {
+    s <- nm[x$support]
+    on <- !startsWith(s, "ASC_")
+    Z <- as.matrix(d[s[on]])
+    lev <- numeric(5L)
+    lev[as.integer(sub("ASC_", "", s[!on]))] <- x$v[!on]
+    U <- drop(Z %*% x$v[on]) + lev[d$alt]
+    G <- drop(abs(Z) %*% abs(x$v[on])) + abs(lev[d$alt])
+    r <- tapply(U, d$id, function(u) diff(range(u)))
+    g <- tapply(G, d$id, max)
+    max(r[g > 0] / g[g > 0])
+  }
+  piv <- nm[vapply(chk$location, `[[`, 1L, "pivot")]
+  expect_setequal(piv, c("z23", "y2", "ASC_3", "ASC_5"))
+  for (x in chk$location) expect_lt(spread(x), 2^-40)
 })
 
 test_that("a dependence among columns of very different sizes is refitted on each row's terms", {

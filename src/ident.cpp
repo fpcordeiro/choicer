@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <limits>
 #include <queue>
+#include <set>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -140,9 +141,12 @@ struct Bound {
 // intervals, L_u - L_v in [lo, hi] for u <= v (the intersection of every
 // row's), and for a refit of its coefficients the moments of its rows'
 // combinations and terms' differences, centered within each pair (whose
-// level difference is free; u == v: none, so not centered), each row
-// weighted by its allowance's inverse square (`weight()`)
+// level difference is free; u == v: none, and a pair of fixed levels: the
+// known difference, so not centered), each row weighted by its allowance's
+// inverse square (`weight()`)
 struct Reading {
+  std::vector<double> fixed; // per node, where any level is held: its fixed level (node
+                             // 0's, 0, and those held), NaN where free; kept by start()
   bool ok = true;    // no pair's intervals disjoint
   bool full = false; // more pairs than the cap: no verdict
   std::unordered_map<std::uint64_t, Bound> pairs;
@@ -234,8 +238,18 @@ void add_row(Reading& c, int u, int v, const DD& r, const double* dzh, const dou
   const double om = weight(g);
   c.g2 += om * g * g;
   double* d = c.dev.data();
-  if (u == v) {
+  // a pair of fixed levels has a known difference, which its rows are taken
+  // less (in double-double, one level at a time: the levels can be far
+  // larger than the rows' breaks, and their difference past the doubles'
+  // range), as a node's rows with itself are taken less 0
+  const bool known = u != v && static_cast<std::size_t>(v) < c.fixed.size() &&
+                     !std::isnan(c.fixed[u]) && !std::isnan(c.fixed[v]);
+  if (u == v || known) {
     double rr = sg * y;
+    if (known) {
+      DD q = dd_add(dd_add(DD{sg * r.h, sg * r.l}, -c.fixed[u]), c.fixed[v]);
+      rr = q.h + q.l;
+    }
     for (int t = 0; t < p; ++t) d[t] = sg * (dzh[t] + (dzl ? dzl[t] : 0.0));
     for (int t = 0; t < p; ++t) {
       c.b[t] += om * d[t] * rr;
@@ -321,6 +335,37 @@ void add_row(Reading& c, int u, int v, const DD& r, const double* dzh, const dou
   DD m2 = dd_add(mean, dr * a);
   st[1] = m2.h;
   st[2] = m2.l;
+}
+
+// The levels held (`c.fixed`, past node 0): each held node's pair with node
+// 0 keeps L_0 - L_u at -fixed[u] alone, an interval of no width, which its
+// rows' intervals must hold
+void hold_levels(Reading& c, double cap) {
+  if (c.full || !c.ok) return;
+  for (std::size_t u = 1; u < c.fixed.size(); ++u) {
+    if (std::isnan(c.fixed[u])) continue;
+    const double z = -c.fixed[u];
+    if (!std::isfinite(z)) {
+      c.ok = false;
+      return;
+    }
+    // the pair (0, u)
+    const std::uint64_t key = static_cast<std::uint64_t>(u);
+    auto it = c.pairs.find(key);
+    if (it == c.pairs.end()) {
+      if (static_cast<double>(c.pairs.size()) >= cap) {
+        c.full = true;
+        return;
+      }
+      c.pairs.emplace(key, Bound{z, z});
+    } else if (z < it->second.lo || z > it->second.hi) {
+      c.ok = false;
+      return;
+    } else {
+      it->second.lo = z;
+      it->second.hi = z;
+    }
+  }
 }
 
 // The difference constraints, sorted by pair, so that they and what is
@@ -599,8 +644,132 @@ int feasible(const System& sy, double budget, double& spent) {
   return shortest(net_of(arcs_of(sy, false), sy, 1.0), sy.n, true, budget, spent, d, reached);
 }
 
+// Where some levels are held (`c.fixed`), what ties the pairs' levels
+// together: the moments are centered within each pair of nodes, as if each
+// pair's level difference were free, but a node has one level across its
+// pairs, and the held levels are known. What the pairs' means leave, with
+// the free nodes' levels at their least squares, is a quadratic form in
+// (1, the terms' steps), `H` ((p + 1)^2, its lower triangle row by row).
+// The held nodes stand as node 0, their levels taken off their pairs' means
+// (in double-double); each free node is then eliminated, the one with the
+// fewest neighbours first (the lowest of equals), its pairs (weights n_i,
+// means y_i, oriented from it) replaced by a pair of each two of its
+// neighbours (weight n_i n_j / N, N their sum, mean y_i - y_j), and two
+// pairs of the same nodes merge (their weights' sum, their weighted mean),
+// leaving n_1 n_2 / (n_1 + n_2) times the square of their means' difference
+// in `H`. The pairs are taken in their order, so that `H` does not depend
+// on the rows' order or the hash's. False where the elimination would take
+// more than `budget` steps.
+bool tie_levels(const Reading& c, std::uint64_t nv, double budget, std::vector<double>& H) {
+  const int p = c.p;
+  const std::size_t q = static_cast<std::size_t>(p) + 1;
+  H.assign(q * q, 0.0);
+  const int n_nodes = static_cast<int>(c.fixed.size());
+  struct Link {
+    double n;
+    std::vector<double> y;  // L_a - L_b, for a < b
+  };
+  std::unordered_map<std::uint64_t, Link> links;
+  std::vector<std::set<int>> nb(n_nodes);
+  std::set<std::pair<std::size_t, int>> order;  // the free nodes, by neighbours
+  double steps = 0.0;
+  auto key_of = [nv](int a, int b) {
+    return static_cast<std::uint64_t>(a) * nv + static_cast<std::uint64_t>(b);
+  };
+  auto add_sq = [&](double w, const std::vector<double>& d) {
+    for (std::size_t i = 0; i < q; ++i) {
+      for (std::size_t j = 0; j <= i; ++j) H[i * q + j] += w * d[i] * d[j];
+    }
+  };
+  // a free node's place in the order, once its neighbours number `before`
+  auto touch = [&](int u, std::size_t before) {
+    if (u == 0) return;
+    if (before) order.erase({before, u});
+    if (!nb[u].empty()) order.insert({nb[u].size(), u});
+  };
+  // a pair, L_a - L_b ~ y, of weight n
+  auto link = [&](int a, int b, double n, std::vector<double> y) {
+    steps += static_cast<double>(q * q);
+    if (a == b) {
+      add_sq(n, y);
+      return;
+    }
+    if (a > b) {
+      std::swap(a, b);
+      for (double& t : y) t = -t;
+    }
+    auto it = links.find(key_of(a, b));
+    if (it == links.end()) {
+      const std::size_t da = nb[a].size(), db = nb[b].size();
+      links.emplace(key_of(a, b), Link{n, std::move(y)});
+      nb[a].insert(b);
+      nb[b].insert(a);
+      touch(a, da);
+      touch(b, db);
+      return;
+    }
+    Link& l = it->second;
+    const double f = n / (l.n + n);
+    std::vector<double> d(q);
+    for (std::size_t t = 0; t < q; ++t) d[t] = y[t] - l.y[t];
+    add_sq(l.n * f, d);
+    for (std::size_t t = 0; t < q; ++t) l.y[t] += f * d[t];
+    l.n += n;
+  };
+  std::vector<std::pair<std::uint64_t, std::size_t>> pr(c.at.begin(), c.at.end());
+  std::sort(pr.begin(), pr.end());
+  const std::size_t stride = 3 + 3 * static_cast<std::size_t>(p);
+  for (const auto& kv : pr) {
+    const int u = static_cast<int>(kv.first / nv), v = static_cast<int>(kv.first % nv);
+    const double* st = c.cls.data() + kv.second * stride;
+    DD m{st[1], st[2]};
+    if (!std::isnan(c.fixed[u])) m = dd_add(m, -c.fixed[u]);
+    if (!std::isnan(c.fixed[v])) m = dd_add(m, c.fixed[v]);
+    std::vector<double> y(q);
+    y[0] = m.h + m.l;
+    for (int t = 0; t < p; ++t) y[t + 1] = st[3 + t] + (st[3 + p + t] + st[3 + 2 * p + t]);
+    link(std::isnan(c.fixed[u]) ? u : 0, std::isnan(c.fixed[v]) ? v : 0, st[0], std::move(y));
+  }
+  while (!order.empty() && steps <= budget) {
+    const int v = order.begin()->second;
+    order.erase(order.begin());
+    const std::vector<int> ws(nb[v].begin(), nb[v].end());
+    const std::size_t d = ws.size();
+    std::vector<double> ns(d);
+    std::vector<std::vector<double>> ys(d);
+    double N = 0.0;
+    for (std::size_t i = 0; i < d; ++i) {
+      const int w = ws[i];
+      auto it = links.find(v < w ? key_of(v, w) : key_of(w, v));
+      ns[i] = it->second.n;
+      ys[i] = std::move(it->second.y);
+      // oriented from v: L_v - L_w
+      if (w < v) for (double& t : ys[i]) t = -t;
+      links.erase(it);
+      const std::size_t before = nb[w].size();
+      nb[w].erase(v);
+      touch(w, before);
+      N += ns[i];
+    }
+    nb[v].clear();
+    steps += static_cast<double>(d) * static_cast<double>(d) * static_cast<double>(q * q);
+    if (steps > budget) break;
+    for (std::size_t i = 0; i < d; ++i) {
+      for (std::size_t j = i + 1; j < d; ++j) {
+        std::vector<double> dy(q);
+        for (std::size_t t = 0; t < q; ++t) dy[t] = ys[i][t] - ys[j][t];
+        // L_wj - L_wi ~ y_i - y_j
+        link(ws[j], ws[i], ns[i] * (ns[j] / N), std::move(dy));
+      }
+    }
+  }
+  return steps <= budget;
+}
+
 // A refit of the coefficients but `fix`'s, one Gauss-Newton step on the
-// rows' centered moments, weighted by their allowances (`weight()`): the
+// rows' centered moments, weighted by their allowances (`weight()`), with,
+// where some levels are held, what the pairs' means leave of them
+// (`tie_levels()`, within `budget` steps; past it, the moments alone): the
 // least squares solution of S_FF delta = -b_F, by a Cholesky factor of S_FF
 // scaled to a unit diagonal, its pivots the largest left and those below
 // 1e-12 of the first dropped (their coordinates do not move). False where
@@ -608,20 +777,34 @@ int feasible(const System& sy, double budget, double& spent) {
 // allowances' (no coefficients near these could pass), as the moments tell
 // it to within their rounding, or moves no coefficient. The rows are read
 // again on what it returns: it only proposes coefficients.
-bool refit(const Reading& c, int fix, std::vector<double>& coef) {
+bool refit(const Reading& c, int fix, std::vector<double>& coef, std::uint64_t nv,
+           double budget) {
   const int p = c.p;
+  std::vector<double> Sm = c.S, bm = c.b;
+  double rss0 = c.rss;
+  if (!c.fixed.empty()) {
+    std::vector<double> H;
+    if (tie_levels(c, nv, budget, H)) {
+      const std::size_t q = static_cast<std::size_t>(p) + 1;
+      rss0 += H[0];
+      for (int t = 0; t < p; ++t) {
+        bm[t] += H[(t + 1) * q];
+        for (int s = 0; s <= t; ++s) Sm[t * p + s] += H[(t + 1) * q + s + 1];
+      }
+    }
+  }
   std::vector<int> F;
-  for (int t = 0; t < p; ++t) if (t != fix && c.S[t * p + t] > 0.0) F.push_back(t);
+  for (int t = 0; t < p; ++t) if (t != fix && Sm[t * p + t] > 0.0) F.push_back(t);
   const int k = static_cast<int>(F.size());
   if (!k) return false;
   std::vector<double> sc(k), A(static_cast<std::size_t>(k) * k), y(k);
-  for (int i = 0; i < k; ++i) sc[i] = std::sqrt(c.S[F[i] * p + F[i]]);
+  for (int i = 0; i < k; ++i) sc[i] = std::sqrt(Sm[F[i] * p + F[i]]);
   for (int i = 0; i < k; ++i) {
     for (int j = 0; j <= i; ++j) {
       int a = std::max(F[i], F[j]), b = std::min(F[i], F[j]);
-      A[i * k + j] = A[j * k + i] = c.S[a * p + b] / (sc[i] * sc[j]);
+      A[i * k + j] = A[j * k + i] = Sm[a * p + b] / (sc[i] * sc[j]);
     }
-    y[i] = -c.b[F[i]] / sc[i];
+    y[i] = -bm[F[i]] / sc[i];
   }
   // pivoted Cholesky, in place on A's lower triangle; perm[j] the
   // coordinate of the j-th pivot
@@ -664,12 +847,12 @@ bool refit(const Reading& c, int fix, std::vector<double>& coef) {
   std::vector<double> delta(p, 0.0);
   for (int i = 0; i < r; ++i) delta[F[perm[i]]] = z[i] / sc[perm[i]];
   // the rows' centered sum of squares at the refit
-  double rss = c.rss;
+  double rss = rss0;
   for (int t = 0; t < p; ++t) {
-    rss += 2.0 * delta[t] * c.b[t];
+    rss += 2.0 * delta[t] * bm[t];
     for (int s = 0; s < p; ++s) {
       int a = std::max(t, s), b = std::min(t, s);
-      rss += delta[t] * c.S[a * p + b] * delta[s];
+      rss += delta[t] * Sm[a * p + b] * delta[s];
     }
   }
   // that sum comes from the moments, less what the refit explains: where
@@ -677,7 +860,7 @@ bool refit(const Reading& c, int fix, std::vector<double>& coef) {
   // start's rounding (about its count of rows times eps of it), so a
   // prediction within 2^-20 of the start's sum of passing is not taken as
   // failing; the rows are read again on what it returns
-  if (!(rss <= 4.0 * c.g2 + std::ldexp(c.rss, -20))) return false;
+  if (!(rss <= 4.0 * c.g2 + std::ldexp(rss0, -20))) return false;
   bool moved = false;
   for (int t = 0; t < p; ++t) {
     double v = coef[t] + delta[t];
@@ -727,6 +910,16 @@ bool refit(const Reading& c, int fix, std::vector<double>& coef) {
 //' returned: each node's at the middle of its range, given node 0's, or at
 //' `zero` for the nodes whose ranges hold it, where they all can be there at
 //' once.
+//'
+//' A direction can hold some nodes' levels at `zero` (`hold`: the constants
+//' that are other pins' pivots, at no move): each is fixed as node 0's is,
+//' its pair with node 0 an interval of no width that the rows must keep, and
+//' a refit takes the rows of a pair of fixed levels less their known
+//' difference, not centered, and what the pairs' means leave with every
+//' free node's level one across its pairs and the held ones known, so that
+//' a hold reaches pairs that no row links directly (each situation's rows
+//' are compared with its row whose terms are smallest, whichever
+//' alternative has it).
 //' @param X,W The design's matrices; `W` has a row per alternative where
 //'   `w_by_alt`.
 //' @param alt The rows' alternatives (from 1).
@@ -742,6 +935,8 @@ bool refit(const Reading& c, int fix, std::vector<double>& coef) {
 //' @param tol Each direction's allowed rounding, relative to the rows' terms.
 //' @param prop,zero Matrices, a row per node and a column per direction: the
 //'   proposed levels, and those at which a node's constant would not move.
+//' @param hold A logical matrix of the same shape: the levels held at
+//'   `zero` (node 0's row is moot).
 //' @param budget The most arcs that the levels' searches scan, per
 //'   direction.
 //' @param cap The most pairs of nodes that a direction keeps: past it, no
@@ -759,15 +954,17 @@ Rcpp::List ident_certify_pass(Rcpp::NumericMatrix X, Rcpp::NumericMatrix W, bool
                               Rcpp::NumericVector coef, Rcpp::IntegerVector unit,
                               Rcpp::IntegerVector fix, Rcpp::IntegerVector node, int n_nodes,
                               bool outside, Rcpp::NumericVector tol, Rcpp::NumericMatrix prop,
-                              Rcpp::NumericMatrix zero, double budget, double cap) {
+                              Rcpp::NumericMatrix zero, Rcpp::LogicalMatrix hold, double budget,
+                              double cap) {
   const int K = tol.size();
   const R_xlen_t n_terms = dir.size();
   if (src.size() != n_terms || col.size() != n_terms || coef.size() != n_terms ||
       unit.size() != n_terms) Rcpp::stop("the terms' vectors differ in length");
   if (fix.size() != K) Rcpp::stop("fix must have an element per direction");
   if (n_nodes < 1) Rcpp::stop("n_nodes must be positive");
-  if (prop.nrow() != n_nodes || prop.ncol() != K || zero.nrow() != n_nodes || zero.ncol() != K) {
-    Rcpp::stop("prop and zero must have a row per node and a column per direction");
+  if (prop.nrow() != n_nodes || prop.ncol() != K || zero.nrow() != n_nodes || zero.ncol() != K ||
+      hold.nrow() != n_nodes || hold.ncol() != K) {
+    Rcpp::stop("prop, zero and hold must have a row per node and a column per direction");
   }
   // each direction's terms: [first[k], first[k + 1])
   std::vector<R_xlen_t> first(K + 1, n_terms);
@@ -812,6 +1009,14 @@ Rcpp::List ident_certify_pass(Rcpp::NumericMatrix X, Rcpp::NumericMatrix W, bool
   const std::uint64_t nv = static_cast<std::uint64_t>(n_nodes);
   std::vector<double> cf(coef.begin(), coef.end());
   std::vector<Reading> rd(K);
+  for (int k = 0; k < K; ++k) {
+    bool any = false;
+    for (int u = 1; u < n_nodes; ++u) if (hold(u, k) == TRUE) any = true;
+    if (!any) continue;
+    rd[k].fixed.assign(n_nodes, R_NaN);
+    rd[k].fixed[0] = 0.0;
+    for (int u = 1; u < n_nodes; ++u) if (hold(u, k) == TRUE) rd[k].fixed[u] = zero(u, k);
+  }
   std::vector<char> active(K, 1);
   Rcpp::IntegerVector status(K, NA_INTEGER);
   std::vector<double> spent(K, 0.0);
@@ -889,6 +1094,7 @@ Rcpp::List ident_certify_pass(Rcpp::NumericMatrix X, Rcpp::NumericMatrix W, bool
     for (int k = 0; k < K; ++k) {
       if (!active[k]) continue;
       Reading& c = rd[k];
+      hold_levels(c, cap);
       int f;
       System sy;
       if (c.full) {
@@ -901,7 +1107,7 @@ Rcpp::List ident_certify_pass(Rcpp::NumericMatrix X, Rcpp::NumericMatrix W, bool
       }
       if (f == 0 && c.moments) {
         std::vector<double> ck(cf.begin() + first[k], cf.begin() + first[k + 1]);
-        if (refit(c, fix[k], ck)) {
+        if (refit(c, fix[k], ck, nv, budget)) {
           std::copy(ck.begin(), ck.end(), cf.begin() + first[k]);
           continue;
         }

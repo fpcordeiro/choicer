@@ -2144,18 +2144,41 @@
 #'
 #' The directions found are read again on the rows (`certify`,
 #' `.ident_certify()`): one that a row breaks by more than its rounding is
-#' settled again on the larger supports that it has not tried, and the first
-#' that the rows keep replaces it, where its pin is not held; otherwise it is
-#' no pin, and it is returned in the attribute `rejected`: the likelihood
-#' identifies it, through variation that the pooled search took for
-#' rounding (`.mxl_near()` reports it where that variation is small). A
-#' direction that the rows keep only with its coefficients refitted or with
-#' other constants' moves than its own takes those, where its pivot keeps its
-#' sign, the bounds read it as before, and it moves no other pin's pivot;
-#' otherwise it is no pin, as without the check (the pins were chosen for the
-#' direction that the rows break, and two pins that move each other's pivots
-#' may fix one dependence twice), and not one of those `rejected`, which the
-#' rows break: they keep it, with its moves.
+#' settled again on the supports that it has not tried, from its pooled
+#' coordinates and then from its settled direction, and the first that the
+#' rows keep replaces it; otherwise it is no pin, and it is returned in the
+#' attribute `rejected`: the likelihood identifies it, through variation
+#' that the pooled search took for rounding (`.mxl_near()` reports it where
+#' that variation is small). Where the rows keep a direction only with its
+#' coefficients refitted or with other constants' moves than its own, it
+#' takes those. Where these move another pin's pivot, a constant (the rows'
+#' reading leaves every level free, so its refit can trade the direction
+#' for another dependence's combination with it, or move a level by its
+#' rounding), it is read again with the other pins' constants held at no
+#' move (`hold_line()`; a joined group's held constants at the group's
+#' level, which is free, `.ident_certify()`): as it is, then what the other
+#' pins leave of the line that the rows keep, as it is and settled on its
+#' supports, then its core's other supports, and then that line with its
+#' coordinates below the settle's cutoffs dropped. Where the rows keep one,
+#' that is the direction pinned; where they keep none, it was the other
+#' pins' dependences again but for variation that the pooled search took
+#' for rounding, which identifies what is left: no pin, and returned in
+#' `rejected`. A line past the doubles' range is held. A direction that the
+#' rows keep is pinned or held: its pin stands at its pivot where the tests
+#' pass there and, where the rows' reading moved another pin's pivot or
+#' the tests read it otherwise, where it moves the direction by more than
+#' 1e-3 of what it moves the most, each move times its column's norm
+#' (`big()`, as the search's first sets of pivots do); else at the first
+#' other of its parameters, in the pivots' order, that passes both and that
+#' no other direction moves; else it is held, with what the fit's stop
+#' offers, as for a block of its own (`remedies()`; `small` where only the
+#' size held it). Where any that the rows keep is held, by these tests or
+#' by the search's on the pooled factor, its pivots as they stand with its
+#' rounding dropped (a column that it moves only by that rounding can be
+#' bounded, and its sign push the pin past the bound) and then other pivots
+#' for all of them are tried on the rows' own directions (`repivot()`), and
+#' the first set whose pins pass and whose directions the rows keep, each
+#' with the others' constants held, replaces them.
 #'
 #' @param sx `.mxl_location_space()`'s list.
 #' @param sp The specification.
@@ -2164,8 +2187,9 @@
 #'   epsilon) where the column varies within situations by less than 2^-32
 #'   of its values, and 0 elsewhere.
 #' @param certify NULL, or a function of a list of directions (as
-#'   `.mxl_alias()` returns them), as `.ident_certify()`: whether the rows
-#'   keep each, and the constants' moves with which they do.
+#'   `.mxl_alias()` returns them) and, for each, of the inside alternatives
+#'   whose constants it holds (`hold`), as `.ident_certify()`: whether the
+#'   rows keep each, and the constants' moves with which they do.
 #' @returns List of directions, as `.mxl_alias()` returns them, with `swamped`
 #'   (positions in theta: the parameters whose columns' rounding would swamp
 #'   its pin), `ill` (those of its parameters whose columns' values dwarf
@@ -2186,9 +2210,12 @@
 #'   (whether, with the block's columns to compute again computed again, a set
 #'   would pass, as the bounds are and with them dropped, on directions that
 #'   do not move a pin's pivot by less than the stored rounding of such a
-#'   column); these are empty or `FALSE` elsewhere. With `certify`, the
-#'   attribute `rejected`: the directions that the rows break, each a list of
-#'   `v` (over `cand`) and `on`.
+#'   column); these are empty or `FALSE` elsewhere; and `small` and `top`
+#'   (for a direction held only because its pivot's move is below 1e-3 of the
+#'   largest, the ratio of the two, each times its column's norm, and the
+#'   largest's position in theta; 0 and empty elsewhere). With `certify`,
+#'   the attribute `rejected`: the directions that the rows break, each a
+#'   list of `v` (over `cand`) and `on`.
 #' @noRd
 .mxl_location_pins <- function(sx, sp, ill = numeric(), certify = NULL) {
   null <- sx$null
@@ -2235,22 +2262,37 @@
       a[(up_end[a] & rises) | (low_end[a] & falls)]
     }
     # the directions of a core basis with these pivots; one whose settled
-    # direction does not move its pivot is not `ok`. NULL where the doubles
-    # cannot solve for them (solve()'s own test): a core of directions
-    # normalized at their pivots can be conditioned far worse than its span
-    pins_at <- function(core, piv) {
+    # direction does not move its pivot is not `ok`, nor one whose pivot the
+    # settle does not need (`spare`). NULL where the doubles cannot solve for
+    # them (solve()'s own test): a core of directions normalized at their
+    # pivots can be conditioned far worse than its span. `hold`: whether a
+    # dependence that the other directions span leaves the pivot needed (the
+    # settle's `hold`)
+    pins_at <- function(core, piv, hold = FALSE) {
       M <- sx$full(core)[piv, , drop = FALSE]
       if (length(piv) && !(rcond(M) >= .Machine$double.eps)) return(NULL)
       D <- core %*% solve(M)
+      Df <- if (hold) sx$full(D)
       lapply(seq_along(piv), function(k) {
-        s <- .ident_settle(sx$ex, D[, k], piv[k], piv[-k])
+        s <- .ident_settle(sx$ex, D[, k], piv[k], piv[-k],
+                           hold = if (hold) Df[, -k, drop = FALSE])
         list(piv = piv[k], v = s$v, on = s$on, ok = s$ok && isTRUE(s$v[piv[k]] != 0),
-             core = D[, k], fixed = !can0[piv[k]], stuck = stuck(s$v, s$on, piv[k]),
-             swamped = swamped(s$v, s$on, piv[k]))
+             spare = s$spare, core = D[, k], fixed = !can0[piv[k]],
+             stuck = stuck(s$v, s$on, piv[k]), swamped = swamped(s$v, s$on, piv[k]))
       })
     }
     list(can0 = can0, pins_at = pins_at, stuck = stuck, swamped = swamped,
          pri = order(!can0, !(r > 0 & gone), !(low_end | up_end), match(cand, sp$priority)))
+  }
+  # directions `ds` over the parameters, each 1 at its own pivot and 0 at
+  # the others' (the settle's `hold`): NULL where the doubles cannot solve
+  # for them, and the settle then holds no dependence
+  span_of <- function(ds) {
+    V <- matrix(vapply(ds, `[[`, numeric(n), "v"), n)
+    if (!ncol(V)) return(V)
+    B <- V[vapply(ds, `[[`, 0L, "piv"), , drop = FALSE]
+    if (!all(is.finite(V)) || !(rcond(B) >= .Machine$double.eps)) return(NULL)
+    V %*% solve(B)
   }
   # the parameters of a direction that can be pinned by hand: all but those
   # that concentrate_out_asc solves
@@ -2313,21 +2355,22 @@
       }))
     })
   }
-  # a pin that its bounds hold, or that such a column's rounding would swamp
-  held <- function(x) x$fixed || length(x$stuck) > 0L || length(x$swamped) > 0L
+  # a pin that its bounds hold, that such a column's rounding would swamp,
+  # or whose pivot the direction barely moves (`small`, `pin_line()`)
+  held <- function(x) {
+    x$fixed || length(x$stuck) > 0L || length(x$swamped) > 0L || isTRUE(x$small > 0)
+  }
+  # whether `v` moves its parameter `p` by more than 1e-3 of what it moves
+  # the most, as the search's first sets of pivots do: a pin of a parameter
+  # that the direction barely moves sets those that absorb it at scales
+  # that the fit does not reach from its start
+  big <- function(v, p) isTRUE(abs(v[p]) > 1e-3 * max(abs(v)))
   # a direction's columns' coefficients as the rows refitted them, and its
   # constants at the levels that the rows keep, where those that it proposed
   # are not (`.ident_certify()`'s `slopes`, scaled moves along its support,
   # and `const`, along the inside alternatives), put back on its coordinates
-  # as `.mxl_alias()` reads them; NULL where its pivot would lose its sign,
-  # where the bounds (rules `R`) would read it otherwise, or where the new
-  # constants' moves move another pin's pivot (`others`): the rows keep only
-  # the direction with those moves, not the one the pins were chosen for, so
-  # the dependence gets no pin (as without the check), never the direction
-  # that they break. A pin moves no other pin's pivot: a refitted direction
-  # that does may be another's dependence again, and the two pins would then
-  # fix a parameter that the rows identify
-  relevel <- function(x, cs, ws, R, others) {
+  # as `.mxl_alias()` reads them; NULL where a move is not finite
+  refit <- function(x, cs, ws) {
     v <- x$v
     if (!is.null(ws)) {
       at <- !is.na(ws)
@@ -2337,15 +2380,330 @@
     if (!is.null(cs) && length(j)) {
       v[j] <- x$v[x$piv] * cs[match(cand[j], sx$asc)] * (sx$cn[j] / sx$cn[x$piv])
     }
-    if (!all(is.finite(v)) || !isTRUE(sign(v[x$piv]) == sign(x$v[x$piv]))) return(NULL)
-    if (any(v[others] != x$v[others])) return(NULL)
-    on <- which(v != 0)
-    same <- identical(R$stuck(v, on, x$piv), R$stuck(x$v, x$on, x$piv)) &&
-      identical(R$swamped(v, on, x$piv), R$swamped(x$v, x$on, x$piv))
-    if (!same) return(NULL)
-    x$v <- v
-    x$on <- on
+    if (all(is.finite(v))) v
+  }
+  # a settled direction's core coordinates: its columns' moves, and its
+  # core's joined groups' levels (as `.ident_settle()` took them)
+  own <- function(x) {
+    g <- seq_along(x$core) > sx$ex$nt
+    c(x$v[seq_len(sx$ex$nt)], x$core[g])
+  }
+  # Where the rows keep `x` only along a line (`v`, refitted) that moves
+  # other pins' pivots (constants, as no column outside a direction's
+  # support is refitted: the rows' reading leaves every level free, so a
+  # refit can trade the direction for its combination with another
+  # dependence, or move a level by its rounding), `x` read again with those
+  # pins' constants held at no move (inside alternatives `a`): where the
+  # rows keep it so, its line, refitted. Else what the other pins (`ds`,
+  # with pivots `others`) leave of `v`, `v` less each one's direction times
+  # `v`'s move of its pivot: with the elimination's rounding dropped (a
+  # coordinate within 1e-12 of the moves that it summed), then as it is,
+  # then settled on its supports, then the supports of `x`'s core that it
+  # has not tried, as the pivots stand, and then with its coordinates below
+  # the settle's cutoffs dropped, where the pooled factor finds no exact
+  # dependence on a support (the elimination, and the factor's rounding,
+  # leave rounding on columns outside the dependence, which the rows break
+  # where no other term is, and a refit leaves it at its own rounding, not
+  # at 0); the first that the rows keep so replaces it (`fresh`). `past`
+  # where the line is past the doubles' range; NULL `v` where none is kept,
+  # with whether a reading had no verdict (`undecided`): what the other pins
+  # leave of the dependence is identified, by variation that the pooled
+  # search took for rounding
+  hold_line <- function(x, v, a, ds) {
+    one <- function(y) {
+      cs <- certify(list(.mxl_alias(y, sx)), list(a))
+      if (!isTRUE(cs$keep)) return(list(undecided = isTRUE(cs$undecided)))
+      v <- refit(y, cs$const[[1L]], cs$slopes[[1L]])
+      list(v = v, past = is.null(v))
+    }
+    r <- one(x)
+    if (!is.null(r$v) || isTRUE(r$past)) return(c(r, list(x = x, fresh = FALSE)))
+    und <- isTRUE(r$undecided)
+    if (is.null(x$core)) return(list(undecided = und))
+    others <- vapply(ds, `[[`, 0L, "piv")
+    got <- NULL
+    accept <- function(s) {
+      if (!(s$ok && isTRUE(s$v[x$piv] != 0))) return(FALSE)
+      got <<- one(c(s, list(piv = x$piv, fixed = x$fixed)))
+      und <<- und || isTRUE(got$undecided)
+      !is.null(got$v) || isTRUE(got$past)
+    }
+    nt <- sx$ex$nt
+    t <- seq_len(nt)
+    g <- seq_along(x$core) > nt
+    e <- v
+    ug <- x$core[g]
+    # what the elimination summed, per coordinate
+    mag <- abs(v)
+    for (d in ds) {
+      cj <- e[d$piv] / d$v[d$piv]
+      if (!isTRUE(is.finite(cj) && cj != 0)) next
+      e <- e - cj * d$v
+      mag <- mag + abs(cj * d$v)
+      if (!is.null(d$core)) ug <- ug - cj * d$core[g]
+    }
+    e[others] <- 0
+    fin <- all(is.finite(e)) && all(is.finite(ug))
+    # a line read as it stands: the first that the rows keep replaces `x`
+    lines <- list()
+    read <- function(f) {
+      if (!isTRUE(f[x$piv] != 0) || any(vapply(lines, identical, NA, f))) return(NULL)
+      lines <<- c(lines, list(f))
+      on <- which(f != 0)
+      y <- list(v = f, on = on, piv = x$piv, core = x$core, fixed = x$fixed,
+                stuck = R0$stuck(f, on, x$piv), swamped = R0$swamped(f, on, x$piv))
+      got <<- one(y)
+      und <<- und || isTRUE(got$undecided)
+      if (!is.null(got$v) || isTRUE(got$past)) c(got, list(x = y, fresh = TRUE))
+    }
+    s <- NULL
+    H <- span_of(ds)
+    if (fin) {
+      for (f in list(replace(e, abs(e) <= 1e-12 * mag, 0), e)) {
+        r <- read(f)
+        if (!is.null(r)) return(r)
+      }
+      s <- .ident_settle(sx$ex, c(e[t], ug), x$piv, others, accept = accept, hold = H)
+    }
+    if (is.null(s)) {
+      s <- .ident_settle(sx$ex, x$core, x$piv, others, skip = x$on[x$on <= nt],
+                         accept = accept, hold = H)
+    }
+    if (is.null(s) && fin) {
+      # its coordinates below the settle's cutoffs dropped, where no support
+      # has an exact dependence in the pooled factor (whose rounding grows
+      # with the largest column of the support's part): the rows decide
+      for (cut in c(1e-3, 1e-6, 1e-9, 1e-12)) {
+        r <- read(replace(e, abs(e) <= cut * max(abs(e)), 0))
+        if (!is.null(r)) return(r)
+      }
+    }
+    if (is.null(s)) return(list(undecided = und))
+    y <- c(s, list(piv = x$piv, core = x$core, fixed = x$fixed,
+                   stuck = R0$stuck(s$v, s$on, x$piv), swamped = R0$swamped(s$v, s$on, x$piv)))
+    c(got, list(x = y, fresh = TRUE))
+  }
+  # what the fit's stop offers for a direction held after the rows' reading
+  # (`y`), as the search does for a block of its own: the pins by hand that
+  # pass as its columns are, those of its columns whose rounding swamped its
+  # pin or would swamp one by hand (computed again until none would), and
+  # whether a pin of one of its parameters would pass with the bounds
+  # dropped, and with those columns computed again, as the bounds are or
+  # with them dropped; no pin is offered of a parameter that it barely
+  # moves (`big()`)
+  remedies <- function(y) {
+    s1 <- list(dirs = list(y))
+    ps <- pinnable(y)
+    who <- list(ps)
+    mine <- y$on
+    by0 <- by_hand(s1, who, ps, R0$can0, rr)
+    ok0 <- !lengths(by0) & vapply(ps, function(p) big(y$v, p), NA)
+    rough0 <- intersect(unique(c(y$swamped[!is.na(y$swamped)], unlist(by0))), mine)
+    bounded <- any(is.finite(sp$lower[cand][mine]) | is.finite(sp$upper[cand][mine]))
+    open <- rep(-Inf, n)
+    shut <- rep(Inf, n)
+    one <- function(Q) any(vapply(ps, function(p) {
+      w <- if (y$v[p] < 0) -y$v else y$v
+      Q$can0[p] && !length(Q$stuck(w, mine, p)) && !length(Q$swamped(w, mine, p)) && big(w, p)
+    }, NA))
+    rough <- rough0
+    r1 <- rr
+    again <- FALSE
+    while (length(rough)) {
+      r1 <- replace(rr, rough, 0)
+      again <- one(rules(sp$lower[cand], sp$upper[cand], r1))
+      if (again) break
+      more <- setdiff(intersect(unlist(by_hand(s1, who, ps, R0$can0, r1)), mine), rough)
+      if (!length(more)) break
+      rough <- c(rough, more)
+    }
+    c(y, list(rough = rough, free = bounded && one(rules(open, shut)), who = ps,
+              hand = setdiff(ps[ok0], rough0),
+              hand_sw = list(par = ps[!ok0], by = by0[!ok0]), again = again,
+              again_free = length(rough) > 0L &&
+                (again || (bounded && one(rules(open, shut, r1))))))
+  }
+  # Whether a pivot given to a direction that the rows keep (those of `ds`
+  # at `at`, with all at pivots `P`) is one whose column has rounding of its
+  # own past 2^-20 (`rr`; the swamp test's floor) and that the search's
+  # reading of `ds` at `P` (`pins_at()` on their pooled cores) takes for
+  # rounding (`spare`): the other columns of its direction's support have an
+  # exact dependence of their own, which its pin would leave free. One that
+  # the other directions span (`hold`) their pins hold: with `x2` a
+  # combination of the constants, pinned at `ASC_2`, it is `x2`'s own, and
+  # leaves the pivot needed. The rows read such a column's share of their
+  # line only up to its rounding, so the pooled reading stands; an exact
+  # column's share they read as it is. TRUE too where there is no such
+  # reading (a direction without a pooled core, or a core that the doubles
+  # cannot solve for at `P`): nothing shows the pivot needed
+  spare_at <- function(ds, P, at) {
+    at <- at[rr[P[at]] > 2^-20]
+    if (!length(at)) return(FALSE)
+    if (any(vapply(ds, function(d) is.null(d$core), NA))) return(TRUE)
+    core <- matrix(vapply(ds, `[[`, numeric(nrow(sx$core)), "core"), nrow(sx$core))
+    z <- R0$pins_at(core, P, hold = TRUE)
+    is.null(z) || any(vapply(z[at], `[[`, NA, "spare"))
+  }
+  # The pin of a direction that the rows keep, along `v` (over `cand`) in
+  # place of `x`'s. At `x`'s pivot where its tests read there as they do for
+  # `x` and the reading moved no other pin's pivot (`same`): as the search
+  # left it where it is the search's own direction (`chosen`), and where the
+  # tests pass otherwise. Else at `x`'s pivot where they pass there and it
+  # moves the direction by more than 1e-3 of what it moves the most
+  # (`big()`). Else at the first other of `v`'s parameters, in the pivots'
+  # order, that passes both, that no other direction moves (`busy`: the
+  # others' normalization stands, and `v` moves no other pin's pivot) and
+  # that, with the others at their pivots (`ds`), is not a rough column that
+  # the search's reading takes for rounding (`spare_at()`). Else held, at
+  # `x`'s pivot with what the stop offers (`remedies()`; `small`, its
+  # pivot's share of the most moved one, `top`, where only that held it),
+  # or, where `v` does not move that pivot, as `x` itself, held as a
+  # direction that does not move its pivot is
+  pin_line <- function(x, v, busy, chosen, legacy = TRUE, ds = list()) {
+    p0 <- x$piv
+    y <- NULL
+    if (isTRUE(v[p0] != 0)) {
+      if (sign(v[p0]) != sign(x$v[p0])) v <- -v
+      on <- which(v != 0)
+      st <- R0$stuck(v, on, p0)
+      sw <- R0$swamped(v, on, p0)
+      same <- legacy && identical(st, R0$stuck(x$v, x$on, p0)) &&
+        identical(sw, R0$swamped(x$v, x$on, p0))
+      if (same && chosen) {
+        x$v <- v
+        x$on <- on
+        return(x)
+      }
+      y <- list(v = v, on = on, piv = p0, core = x$core, fixed = x$fixed, stuck = st, swamped = sw)
+      if (!held(y) && (same || big(v, p0))) return(y)
+    }
+    for (p in R0$pri) {
+      if (p == p0 || !isTRUE(v[p] != 0) || !R0$can0[p] || p %in% busy || !big(v, p)) next
+      w <- if (v[p] < 0) -v else v
+      on <- which(w != 0)
+      y1 <- list(v = w, on = on, piv = p, core = x$core, fixed = FALSE,
+                 stuck = R0$stuck(w, on, p), swamped = R0$swamped(w, on, p))
+      if (!held(y1) && !spare_at(c(list(x), ds), c(p, vapply(ds, `[[`, 0L, "piv")), 1L)) {
+        return(y1)
+      }
+    }
+    if (!is.null(y)) {
+      if (!held(y)) {
+        y$top <- which.max(abs(y$v))
+        y$small <- abs(y$v[p0]) / abs(y$v[y$top])
+      }
+      return(remedies(y))
+    }
+    x$swamped <- c(x$swamped, NA_integer_)
     x
+  }
+  # Where a direction that the rows keep is held, other pivots for all the
+  # kept directions (`ds`), whose span the rows keep. Over their pivots they
+  # are the identity (`U`: each at 1 at its own pivot and 0 at the others',
+  # moves below 1e-12 of its largest dropped as its rounding); a set moves
+  # one direction's pivot, or two's, to parameters that they move (`Q`),
+  # and its directions are the combinations that move one pivot each: those
+  # moved, and every other that moves a parameter in `Q`, change; the
+  # others stay as they are. A set is tried only where every held direction
+  # changes, and a set of two only where the two are held or move a
+  # parameter in common (else it is two sets of one): one pivot first, the
+  # held directions' first, then two, in the pivots' order, at most `most`
+  # sets, after the pivots as they stand (the held directions changed only
+  # by their rounding's being dropped). A set that moves a pivot to a rough
+  # column that the search's reading takes for rounding (`spare_at()`) is not
+  # tried. The first at which every changed pin passes (`held()`, with
+  # `big()`) and the rows keep each direction with the others' constants
+  # held, its refit passing too, replaces them; NULL where none does
+  repivot <- function(ds, most = 64L) {
+    K <- length(ds)
+    V <- matrix(vapply(ds, `[[`, numeric(n), "v"), n)
+    P0 <- vapply(ds, `[[`, 0L, "piv")
+    B <- V[P0, , drop = FALSE]
+    if (!(rcond(B) >= .Machine$double.eps)) return(NULL)
+    U <- V %*% solve(B)
+    U[abs(U) <= 1e-12 * rep(apply(abs(U), 2L, max), each = n)] <- 0
+    U[P0, ] <- diag(K)
+    nz <- U != 0
+    can <- R0$pri[R0$pri %in% which(rowSums(nz) > 0) & !R0$pri %in% P0]
+    hj <- which(vapply(ds, held, NA))
+    asc_of <- match(cand, sx$asc)
+    # a set's direction, its rounding dropped (`cut`); a refitted one is the
+    # rows' as it is. `size`: whether its pivot must pass `big()` (a
+    # direction that the set leaves as it is passes as it did)
+    pin <- function(v, p, P, size, cut = TRUE) {
+      if (cut) v[abs(v) <= 1e-12 * max(abs(v))] <- 0
+      v[setdiff(P, p)] <- 0
+      on <- which(v != 0)
+      y <- list(v = v, on = on, piv = p, fixed = FALSE, stuck = R0$stuck(v, on, p),
+                swamped = R0$swamped(v, on, p))
+      if (R0$can0[p] && !held(y) && (!size || big(v, p))) y
+    }
+    # the directions `J` at pivots `Q`; with none, the held directions at
+    # their own pivots, their rounding dropped
+    one <- function(J, Q) {
+      P <- replace(P0, J, Q)
+      if (length(J) && spare_at(ds, P, J)) return(NULL)
+      D <- U
+      ch <- seq_len(K) %in% hj
+      if (length(J)) {
+        D[, J] <- U[, J, drop = FALSE] %*% solve(U[Q, J, drop = FALSE])
+        ks <- setdiff(which(colSums(nz[Q, , drop = FALSE]) > 0L), J)
+        if (length(ks)) {
+          D[, ks] <- U[, ks, drop = FALSE] - D[, J, drop = FALSE] %*% U[Q, ks, drop = FALSE]
+        }
+        ch <- seq_len(K) %in% c(J, ks)
+      }
+      ys <- ds
+      for (k in c(hj, setdiff(which(ch), hj))) {
+        y <- pin(D[, k], P[k], P, TRUE)
+        if (is.null(y)) return(NULL)
+        ys[[k]] <- y
+      }
+      hold <- lapply(seq_len(K), function(k) {
+        a <- asc_of[P[-k]]
+        a[!is.na(a)]
+      })
+      cs <- certify(lapply(ys, function(y) .mxl_alias(y, sx)), hold)
+      if (!all(cs$keep)) return(NULL)
+      ys <- lapply(seq_len(K), function(k) {
+        v <- refit(ys[[k]], cs$const[[k]], cs$slopes[[k]])
+        if (!is.null(v)) pin(v, P[k], P, ch[k], cut = FALSE)
+      })
+      if (!any(vapply(ys, is.null, NA))) ys
+    }
+    # first the pivots as they stand: a bounded parameter that a direction
+    # moves only by its rounding (the pooled factor's, or a refit's, which
+    # gives a column outside the dependence a move at its own rounding, not
+    # 0) holds no pin, but its sign can make it one that the pin would push
+    # past its bound
+    ys <- one(integer(), integer())
+    if (!is.null(ys)) return(ys)
+    tried <- 0L
+    for (j in c(hj, setdiff(seq_len(K), hj))) {
+      rest <- setdiff(hj, j)
+      ps <- can[nz[can, j]]
+      if (length(rest)) ps <- ps[rowSums(!nz[ps, rest, drop = FALSE]) == 0L]
+      for (p in ps) {
+        if (tried >= most) return(NULL)
+        tried <- tried + 1L
+        ys <- one(j, p)
+        if (!is.null(ys)) return(ys)
+      }
+    }
+    for (j in hj) for (i in setdiff(seq_len(K), j)) {
+      if (if (i %in% hj) i < j else !any(nz[, i] & nz[, j])) next
+      rest <- setdiff(hj, c(j, i))
+      ps <- can[nz[can, j] | nz[can, i]]
+      for (p in ps) for (q in setdiff(ps, p)) {
+        if (length(rest) && !all(nz[p, rest] | nz[q, rest])) next
+        if (!(rcond(U[c(p, q), c(j, i)]) >= .Machine$double.eps)) next
+        if (tried >= most) return(NULL)
+        tried <- tried + 1L
+        ys <- one(c(j, i), c(p, q))
+        if (!is.null(ys)) return(ys)
+      }
+    }
+    NULL
   }
   pass <- function(dirs) !any(vapply(dirs, held, NA))
   # the first pivots of a subspace (`basis` over `cand`, `core` in core
@@ -2499,8 +2857,8 @@
   }
   # the rows' own reading of each direction: one that they break is settled
   # again on the supports it has not tried, as the pivots stand, and the
-  # first that they keep replaces it where its pin is not held; otherwise
-  # it is no pin (undecided where the rows' reading had no verdict)
+  # first that they keep replaces it; otherwise it is no pin (undecided
+  # where the rows' reading had no verdict)
   rejected <- list()
   if (!is.null(certify) && length(dirs)) {
     cert <- certify(lapply(dirs, function(x) .mxl_alias(x, sx)))
@@ -2509,27 +2867,37 @@
     const <- cert$const
     slopes <- cert$slopes
     R0 <- rules(sp$lower[cand], sp$upper[cand])
+    # the directions that a support the rows keep replaced: neither their
+    # pins nor what a stop offers are the search's
+    fresh <- logical(length(dirs))
     if (!all(keep)) {
       piv <- vapply(dirs, `[[`, 0L, "piv")
       for (k in which(!keep)) {
         x <- dirs[[k]]
         y <- NULL
         got <- NULL
-        if (!held(x) && !is.null(x$core)) {
-          s <- .ident_settle(sx$ex, x$core, x$piv, setdiff(piv, x$piv),
-                             skip = x$on[x$on <= sx$ex$nt],
-                             accept = function(s) {
+        if (!is.null(x$core)) {
+          accept <- function(s) {
             if (!(s$ok && isTRUE(s$v[x$piv] != 0))) return(FALSE)
             cs <- certify(list(.mxl_alias(c(s, list(piv = x$piv, fixed = x$fixed)), sx)))
             got <<- list(const = cs$const[[1L]], slopes = cs$slopes[[1L]])
             undecided[k] <<- undecided[k] || isTRUE(cs$undecided)
             isTRUE(cs$keep)
-          })
+          }
+          # from its pooled coordinates, and then from its settled direction,
+          # whose rounding on columns that it does not need can be past the
+          # cutoffs of the pooled coordinates but not of its own
+          H <- span_of(dirs[-k])
+          s <- .ident_settle(sx$ex, x$core, x$piv, piv[-k],
+                             skip = x$on[x$on <= sx$ex$nt], accept = accept, hold = H)
+          if (is.null(s)) {
+            s <- .ident_settle(sx$ex, own(x), x$piv, piv[-k],
+                               skip = x$on[x$on <= sx$ex$nt], accept = accept, hold = H)
+          }
           if (!is.null(s)) {
             y <- c(s, list(piv = x$piv, core = x$core, fixed = x$fixed,
                            stuck = R0$stuck(s$v, s$on, x$piv),
                            swamped = R0$swamped(s$v, s$on, x$piv)))
-            if (held(y)) y <- NULL
           }
         }
         if (is.null(y)) {
@@ -2537,28 +2905,61 @@
           rejected <- c(rejected, list(list(v = x$v, on = x$on, undecided = undecided[k])))
         } else {
           keep[k] <- TRUE
+          fresh[k] <- TRUE
           dirs[[k]] <- y
           const[k] <- list(got$const)
           slopes[k] <- list(got$slopes)
         }
       }
     }
-    # in order, each against the pivots of the directions kept so far and
-    # of those still to come; one that is dropped is no pin, as without the
-    # check, and no near dependence: the rows keep it, with its moves
+    # Each that the rows keep, in order, along the line that they keep
+    # (`refit()`), against the pivots of the others (`others`) and the
+    # parameters that they move (`busy`), as they stand: where that line
+    # moves another's pivot, along the one that they keep with the others'
+    # constants held (`hold_line()`), and where there is none, it is no pin;
+    # otherwise it is pinned or held (`pin_line()`)
     piv <- vapply(dirs, `[[`, 0L, "piv")
+    alone <- match(unlist(lapply(sx$alone, `[[`, "support")), cand)
     for (k in which(keep)) {
-      if (!is.null(const[[k]]) || !is.null(slopes[[k]])) {
-        x <- dirs[[k]]
-        y <- relevel(x, const[[k]], slopes[[k]], R0, piv[keep & seq_along(dirs) != k])
-        if (is.null(y)) {
+      refitted <- !is.null(const[[k]]) || !is.null(slopes[[k]])
+      if (!refitted && !fresh[k]) next
+      x <- dirs[[k]]
+      rest <- keep & seq_along(dirs) != k
+      others <- piv[rest]
+      v <- if (refitted) refit(x, const[[k]], slopes[[k]]) else x$v
+      legacy <- TRUE
+      if (!is.null(v) && any(v[others] != x$v[others])) {
+        legacy <- FALSE
+        a <- match(cand[others], sx$asc)
+        h <- hold_line(x, v, a[!is.na(a)], dirs[rest])
+        if (is.null(h$v) && !isTRUE(h$past)) {
           keep[k] <- FALSE
-        } else {
-          dirs[[k]] <- y
+          rejected <- c(rejected, list(list(v = x$v, on = x$on, undecided = h$undecided)))
+          next
         }
+        x <- h$x
+        fresh[k] <- fresh[k] || h$fresh
+        v <- h$v
       }
+      if (is.null(v)) {
+        # moves past the doubles' range: held, as a direction that does not
+        # move its pivot is
+        x$swamped <- c(x$swamped, NA_integer_)
+        dirs[[k]] <- x
+        next
+      }
+      busy <- unique(c(unlist(lapply(dirs[rest], `[[`, "on")), alone[!is.na(alone)]))
+      dirs[[k]] <- pin_line(x, v, busy, !fresh[k], legacy, dirs[rest])
+      piv[k] <- dirs[[k]]$piv
     }
     dirs <- dirs[keep]
+    # where one is held, by the search's rules on the pooled factor or by
+    # those of the line that the rows keep, other pivots for all, on the
+    # rows' own directions
+    if (any(vapply(dirs, held, NA))) {
+      ys <- repivot(dirs)
+      if (!is.null(ys)) dirs <- ys
+    }
   }
   # with the parameters whose columns' rounding would swamp each pin, those
   # of its columns whose values dwarf their variation (`ill`) and, for a
@@ -2568,7 +2969,8 @@
       swamped = cand[x$swamped], ill = cand[x$on[rr[x$on] > 0]], rough = cand[x$rough],
       free = isTRUE(x$free), who = cand[x$who], hand = cand[x$hand],
       hand_sw = list(par = cand[x$hand_sw$par], by = lapply(x$hand_sw$by, function(b) cand[b])),
-      again = isTRUE(x$again), again_free = isTRUE(x$again_free)))
+      again = isTRUE(x$again), again_free = isTRUE(x$again_free),
+      small = x$small %||% 0, top = cand[x$top]))
   })
   if (length(rejected)) attr(out, "rejected") <- rejected
   out
@@ -2644,12 +3046,26 @@
 #' the rows leave that to all such constants at once. A direction with more
 #' than 2^20 pairs of alternatives' levels, or whose levels' searches do not
 #' settle within 2e8 steps, is not kept, and is marked undecided.
+#'
+#' With `hold`, a direction's reading holds the constants of some inside
+#' alternatives at no move (other pins' pivots, `.mxl_location_pins()`): their
+#' levels are fixed where the direction leaves them, as a fixed constant's
+#' are, and the rows must keep the direction so. In a joined group whose
+#' root is not held, a held constant's level is the group's, which the
+#' root's move sets and which is free: the group's held alternatives share
+#' one level, which the rows set, and its constants move together (the
+#' root's too) so that the held ones do not. A group whose root is pinned
+#' at once (`sx$alone`: none of its constants bounded) has no free level:
+#' its root's constant is no coordinate of the directions, so they cannot
+#' move it.
 #' @param d The prepared `input_data`.
 #' @param sp The specification.
 #' @param summ `.mxl_within_summary()`'s list.
 #' @param zcol Each parameter's column in `summ`.
 #' @param dirs Directions, as `.mxl_alias()` returns them.
 #' @param sx `.mxl_location_space()`'s list (`known`, `asc`, `root`).
+#' @param hold NULL, or a list with an element per direction: the inside
+#'   alternatives whose constants it holds.
 #' @returns List: `keep` (logical, per direction: whether the rows keep it;
 #'   `TRUE` for a direction of constants alone, which moves a group's rows
 #'   together), `undecided` (logical, per direction: not kept, past the
@@ -2659,13 +3075,15 @@
 #'   where its columns' coefficients stand, or along its support their
 #'   refitted scaled moves where they moved, NA elsewhere).
 #' @noRd
-.ident_certify <- function(d, sp, summ, zcol, dirs, sx) {
+.ident_certify <- function(d, sp, summ, zcol, dirs, sx, hold = NULL) {
   K <- length(dirs)
   keep <- rep(TRUE, K)
   undecided <- logical(K)
   const <- slopes <- vector("list", K)
   known <- sx$known
   free <- which(!known)
+  # the roots of the groups pinned at once
+  at_once <- vapply(sx$alone, function(z) match(z$pivot, sx$asc), 1L)
   # the kernel's nodes, from 0 (the fixed levels'); a node's row is one more
   node <- integer(length(known))
   node[free] <- seq_along(free)
@@ -2684,8 +3102,9 @@
   dir <- src <- col <- unit <- fix <- integer()
   coef <- tol <- numeric()
   read <- integer()
-  ons <- list()
+  ons <- nodes <- ties <- list()
   prop <- zero <- matrix(0, n_nodes, 0L)
+  held <- matrix(FALSE, n_nodes, 0L)
   for (k in seq_len(K)) {
     x <- dirs[[k]]
     j <- x$support
@@ -2706,40 +3125,83 @@
     # largest column's
     fp <- match(x$pivot, j[on])
     fix <- c(fix, if (is.na(fp)) which.max(abs(x$w[on])) - 1L else fp - 1L)
-    # its levels (`.ident_certify_pass()`'s, the constants' moves' negatives
-    # within each group), and those at which no constant moves
+    # the free alternatives whose constants it holds: each at its level where
+    # the direction leaves it, but those of a joined group whose root is not
+    # held at the group's level, which the root's move sets and which is
+    # free (the direction's own move of it is the pooled factor's, to its
+    # rounding, which the rows can resolve far more finely): they share a
+    # node, its level free. A group pinned at once has no such level
     cc <- constants(x)
+    nk <- node
+    hk <- logical(n_nodes)
+    a <- hold[[k]]
+    a <- a[!is.na(a)]
+    af <- a[!known[a]]
+    rt <- sx$root[af]
+    tie <- rt > 0L & !rt %in% a & !rt %in% at_once
+    tk <- lapply(unique(rt[tie]), function(r) af[tie & rt == r])
+    for (m in tk) nk[m] <- min(node[m])
+    hk[nk[af[!tie]] + 1L] <- TRUE
+    nodes <- c(nodes, list(nk))
+    ties <- c(ties, list(tk))
+    held <- cbind(held, hk)
+    # its levels (`.ident_certify_pass()`'s, the constants' moves' negatives
+    # within each group; a tied node's where its constants do not move), and
+    # those at which no constant moves
     pk <- zk <- numeric(n_nodes)
-    pk[node[free] + 1L] <- cc$cr[free] - cc$cs[free]
-    zk[node[free] + 1L] <- cc$cr[free]
+    pk[nk[free] + 1L] <- cc$cr[free] - cc$cs[free]
+    zk[nk[free] + 1L] <- cc$cr[free]
+    tf <- unlist(tk)
+    pk[nk[tf] + 1L] <- cc$cr[tf]
     prop <- cbind(prop, pk)
     zero <- cbind(zero, zk)
   }
   if (!length(read)) return(list(keep = keep, undecided = undecided, const = const, slopes = slopes))
   W <- d$W
   if (is.null(W)) W <- matrix(0, nrow(d$X), 0L)
-  res <- .ident_certify_pass(d$X, W, nrow(W) != nrow(d$X), d$alt_idx, d$M, dir, src, col,
-                             coef, unit, fix, node, n_nodes, sp$outside, tol, prop, zero,
-                             2e8, 2^20)
-  keep[read] <- !is.na(res$status) & res$status == 1L
-  undecided[read] <- is.na(res$status)
+  # one pass per set of nodes (directions that tie no held constants share one)
+  sets <- unique(nodes)
+  status <- rep(NA_integer_, length(read))
+  level <- matrix(NA_real_, n_nodes, length(read))
+  coefs <- coef
+  for (nk in sets) {
+    i <- which(vapply(nodes, identical, NA, nk))
+    tm <- dir %in% (i - 1L)
+    res <- .ident_certify_pass(d$X, W, nrow(W) != nrow(d$X), d$alt_idx, d$M,
+                               match(dir[tm], i - 1L) - 1L, src[tm], col[tm], coef[tm],
+                               unit[tm], fix[i], nk, n_nodes, sp$outside, tol[i],
+                               prop[, i, drop = FALSE], zero[, i, drop = FALSE],
+                               held[, i, drop = FALSE], 2e8, 2^20)
+    status[i] <- res$status
+    level[, i] <- res$level
+    coefs[tm] <- res$coef
+  }
+  keep[read] <- !is.na(status) & status == 1L
+  undecided[read] <- is.na(status)
   for (i in seq_along(read)) {
     k <- read[i]
     if (!keep[k]) next
     x <- dirs[[k]]
     on <- ons[[i]]
-    w <- res$coef[dir == i - 1L]
+    w <- coefs[dir == i - 1L]
     ch <- w != x$w[on]
     if (any(ch)) slopes[[k]] <- replace(rep(NA_real_, length(x$w)), on[ch], w[ch])
-    L <- res$level[, i]
+    L <- level[, i]
     if (all(is.na(L))) next
     # its constants from the levels that the rows keep (with the refitted
     # coefficients): those of the constants of free alternatives that a row
-    # links to their group's level
+    # links to their group's level; a tied group's all moved by what keeps
+    # its held constants at no move (its root's too)
+    nk <- nodes[[i]]
     cc <- constants(x)
     cs <- cc$cs
-    at <- free[!is.na(L[node[free] + 1L])]
-    cs[at] <- cc$cr[at] - L[node[at] + 1L]
+    at <- free[!is.na(L[nk[free] + 1L])]
+    cs[at] <- cc$cr[at] - L[nk[at] + 1L]
+    for (m in ties[[i]]) {
+      if (is.na(L[nk[m[1L]] + 1L])) next
+      g <- which(sx$root == sx$root[m[1L]])
+      cs[g] <- cs[g] - cs[m[1L]]
+    }
     const[[k]] <- cs
   }
   list(keep = keep, undecided = undecided, const = const, slopes = slopes)
@@ -3054,10 +3516,35 @@
 #' A pivot is needed when the support's other columns have no exact
 #' dependence of their own: otherwise its coordinate is rounding's.
 #'
+#' A support whose direction moves a constant that is another pivot (with
+#' the joined groups' levels, as `finish()` adds them), by more than the
+#' levels' rounding, holds another dependence than the direction, which its
+#' normalization keeps from moving that constant: with
+#' `xa` a combination of `x` and the constants and `z` of the constants, `z`'s
+#' direction normalized against `ASC_2`, the pin of `xa`'s, needs `x` and
+#' `xa`, and a cutoff that drops `x` leaves `z`'s dependence alone. As
+#' `finish()` would set that move to 0, and leave a direction that the rows
+#' do not keep, the next cutoff is tried. (The parts share no free constant,
+#' so the direction is within the anchor's part.)
+#'
 #' With `accept`, a support is the first whose direction it accepts too, of
 #' those not tried (`skip`): the rows' own reading (`.ident_certify()`) can
 #' refuse a dependence that leaves out a column whose coefficient is below
-#' 1e-12 of the others' but its terms above some rows' rounding.
+#' 1e-12 of the others' but its terms above some rows' rounding. As the rows
+#' read the direction with its coefficients refitted, a move of such a
+#' constant within the rounding of the direction itself (1e-12 of the moves
+#' that it sums, as a null vector of the support's columns carries the
+#' rounding of the largest column in their factor) passes too.
+#'
+#' The pivot, a column, is needed where the support's other columns have no
+#' exact dependence of their own that is free. With `hold` (the other
+#' directions), one that they span is not free: it is theirs, and their pins
+#' hold it (with `z1` and `z2` both alternatives' indicators, `z1`'s
+#' direction normalized against the pin of `z2`'s at `ASC_2` needs `z2`,
+#' whose own dependence is `z2`'s direction). Moving a constant that another
+#' pin holds is not enough: with `z` the indicator of alternative 3, pinned
+#' at `ASC_3`, a dependence of `x2` on that indicator moves `ASC_3`, and
+#' with `z` standing in for `ASC_3` it moves no pin at all.
 #' @param ex `.mxl_location_space()`'s `ex`.
 #' @param C The direction's core coordinates (columns, then joined groups).
 #' @param piv,others The direction's pivot and the others', as rows of the
@@ -3065,25 +3552,37 @@
 #' @param accept NULL, or a function of a settled direction: whether to
 #'   take it.
 #' @param skip A support not to try again.
+#' @param hold NULL, or the other directions over the parameters (as
+#'   `full()` gives them), one column for each of `others`, each 1 at its
+#'   own pivot and 0 at the others': the exact dependences of the support's
+#'   other columns that they span are not free. NULL: none is held.
 #' @returns List: `v` (the direction's moves, over `cand`), `on` (its
-#'   support), `ok` (whether the pivot is needed and the support found); with
-#'   `accept`, NULL where no support passes.
+#'   support), `ok` (whether the pivot is needed and the support found),
+#'   `spare` (whether the support was found and the pivot, a column, is not
+#'   needed: its coordinate is rounding's, and a pin of it would leave the
+#'   other columns' dependence free); with `accept`, NULL where no support
+#'   passes.
 #' @noRd
-.ident_settle <- function(ex, C, piv, others, accept = NULL, skip = NULL) {
+.ident_settle <- function(ex, C, piv, others, accept = NULL, skip = NULL,
+                          hold = NULL) {
   nt <- ex$nt
   t <- seq_len(nt)
   ut <- C[t]
+  # the other pivots' columns, which a direction normalized against them
+  # moves by that normalization's rounding only (`finish()` sets those moves
+  # to 0): neither its largest move nor a constant's anchor
+  ut[others[others <= nt]] <- 0
   # the joined groups' levels (C[-t] would drop them all where nt is 0)
   ug <- C[seq_along(C) > nt]
   size <- max(abs(C), 0)
   ug[abs(ug) <= 1e-12 * size] <- 0
-  finish <- function(u, ok) {
+  finish <- function(u, ok, spare = FALSE) {
     # the constants' moves that are within the rounding of the levels are 0
     qu <- drop(ex$Q %*% u)
     qu[abs(qu) <= ex$tau * drop(ex$QA %*% abs(u))] <- 0
     v <- c(u, qu + drop(ex$G %*% ug))
     v[others] <- 0
-    list(v = v, on = which(v != 0), ok = ok)
+    list(v = v, on = which(v != 0), ok = ok, spare = spare)
   }
   # with `accept`, NULL where it refuses
   done <- function(out) if (is.null(accept) || accept(out)) out
@@ -3096,6 +3595,47 @@
   if (is.null(pt)) return(done(finish(ut, FALSE)))
   at <- function(on) match(on, pt$cols)
   can <- !t %in% others & t %in% pt$cols
+  # the pivots of others that are constants, as rows of the constants' moves
+  oc <- others[others > nt] - nt
+  # whether `u` moves such a constant, with the joined groups' levels as
+  # `finish()` adds them, by more than the levels' rounding: `finish()`
+  # would zero that move, and leave a direction that the rows do not keep.
+  # Where the rows read what it returns (`accept`), a move within the
+  # rounding of `u` itself passes too, 1e-12 of the moves that it sums: a
+  # null vector of the support's columns, it carries the rounding of the
+  # largest column in their factor (as the cutoffs take 1e-12 of a
+  # direction's largest coordinate for its rounding), and the rows' reading
+  # with the other pins' constants held settles that move
+  moves <- function(u, g = ug) {
+    if (!length(oc)) return(FALSE)
+    qu <- drop(ex$Q %*% u) + drop(ex$G %*% g)
+    lim <- (ex$tau * (drop(ex$QA %*% abs(u)) + drop(abs(ex$G) %*% abs(g))))[oc]
+    if (!is.null(accept)) {
+      lim <- lim + 1e-12 * max(abs(u)) * rowSums(abs(ex$Q[oc, u != 0, drop = FALSE]))
+    }
+    any(abs(qu[oc]) > lim)
+  }
+  # whether columns `r` have an exact dependence of their own that is free:
+  # with `hold`, one that the other directions do not span. Each null
+  # vector, less the other directions times its moves of their pivots,
+  # leaves nothing on the columns where they span it, but for the rounding
+  # of what that sums (a dependence that moves no constant that is another
+  # pivot is never spanned: the other pivots that are columns it does not
+  # move)
+  free <- function(r) {
+    nul <- .ident_null(pt$Rw[, at(r), drop = FALSE], pt$lam[at(r)], ex$tau)
+    if (!ncol(nul)) return(FALSE)
+    if (is.null(hold) || !length(oc)) return(TRUE)
+    H <- hold[t, , drop = FALSE]
+    for (j in seq_len(ncol(nul))) {
+      u <- numeric(nt)
+      u[r] <- nul[, j]
+      f <- c(u, drop(ex$Q %*% u))[others]
+      left <- u - drop(H %*% f)
+      if (!(max(abs(left)) <= 1e-6 * max(abs(u) + drop(abs(H) %*% abs(f))))) return(TRUE)
+    }
+    FALSE
+  }
   tried <- list(skip)
   for (cut in c(1e-3, 1e-6, 1e-9, 1e-12, 0)) {
     on <- which((abs(ut) > cut * top | t == anchor) & can)
@@ -3111,9 +3651,13 @@
     u <- numeric(nt)
     u[on] <- u_on * (ut[anchor] / u_on[k])
     rest <- setdiff(on, piv)
-    ok <- piv > nt || !length(rest) ||
-      !ncol(.ident_null(pt$Rw[, at(rest), drop = FALSE], pt$lam[at(rest)], ex$tau))
-    out <- done(finish(u, ok))
+    spare <- piv <= nt && length(rest) > 0L && free(rest)
+    ok <- piv > nt || !spare
+    # a support whose dependence moves such a constant holds another
+    # dependence, not this direction (which its normalization keeps from
+    # moving the constant): a cutoff dropped a coordinate that it needs
+    if (moves(u)) next
+    out <- done(finish(u, ok, spare))
     if (!is.null(out)) return(out)
   }
   if (is.null(accept)) finish(ut, FALSE)
@@ -3191,8 +3735,9 @@
   on_ill <- loc[zcol[loc] %in% ill]
   rough[on_ill] <- summ$lam[zcol[on_ill]] * .Machine$double.eps
   # a pin stands only where the rows keep its dependence, each within the
-  # rounding of its own terms (`.ident_certify()`)
-  certify <- function(dirs) .ident_certify(d, sp, summ, zcol, dirs, at)
+  # rounding of its own terms (`.ident_certify()`); with `hold`, each
+  # direction's reading holds those inside alternatives' constants at no move
+  certify <- function(dirs, hold = NULL) .ident_certify(d, sp, summ, zcol, dirs, at, hold)
   pins <- .mxl_location_pins(at, sp, rough, certify)
   location <- c(pins, at$alone)
   near <- .mxl_near(at, location, attr(pins, "rejected"))
@@ -3200,7 +3745,9 @@
   # so its column's rounding there is moot; where the pin is held, the fit
   # stops (`.mxl_ident_respond()`), and the column stays in the pins that it
   # offers instead
-  taken <- Filter(function(x) !x$fixed && !length(x$stuck) && !length(x$swamped), location)
+  taken <- Filter(function(x) {
+    !x$fixed && !length(x$stuck) && !length(x$swamped) && !isTRUE(x$small > 0)
+  }, location)
   ill <- setdiff(ill, zcol[intersect(vapply(taken, `[[`, 1L, "pivot"), sp$idx$beta)])
   # W's columns within situations, for the spread
   ww <- .mxl_w_within(d, summ, wc, sp$outside, n_alt)
@@ -3855,7 +4402,9 @@
   pins <- vapply(loc, `[[`, 1L, "pivot")
   # a group of constants that concentrate_out_asc solves: none can be pinned
   conc <- any(pins %in% sp$solved)
-  held <- Filter(function(x) x$fixed || length(x$stuck) || length(x$swamped), loc)
+  held <- Filter(function(x) {
+    x$fixed || length(x$stuck) || length(x$swamped) || isTRUE(x$small > 0)
+  }, loc)
   stops <- character()
   for (col in unique(chk$zero_col)) {
     par <- nm[chk$zero[chk$zero_col == col]]
@@ -4095,9 +4644,15 @@
 #' rounding would swamp, where it has not named that column ("some of" the
 #' columns, where the pins would leave different ones).
 #'
+#' Where the pin is held because its pivot barely moves the dependence
+#' (`x$small`, its share of what `x$top` moves, `.mxl_location_pins()`), the
+#' pin would put the coefficients that absorb it at scales that the fit does
+#' not reach from its start; no pin by hand is offered of a parameter that
+#' the dependence moves as little.
+#'
 #' @param x The direction.
 #' @param sp The specification.
-#' @returns Two to five sentences.
+#' @returns One to five sentences.
 #' @noRd
 .ident_held_text <- function(x, sp) {
   nm <- sp$names
@@ -4139,6 +4694,13 @@
                are(cs, "their", "its"), " variation within choice situations, at a scale ",
                "where their rounding can swamp it")
       }), collapse = "; it would also "))
+  }
+  if (is.null(why) && isTRUE(x$small > 0)) {
+    why <- paste0("A pin of ", p, " at 0 would put the coefficients that absorb it at scales ",
+                  "that the fit does not reach from its start: ", p, " moves by only ",
+                  sprintf("%.2g", x$small), " of what ", nm[x$top], " moves in this ",
+                  "dependence (each times its column's norm), and none that it moves more ",
+                  "can be pinned instead")
   }
   if (is.null(why)) {
     why <- paste0(p, "'s part in this dependence is within the rounding of the columns' ",
